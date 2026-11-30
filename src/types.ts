@@ -20,6 +20,7 @@ export type StandardOrderStatus =
   | 'Processing'
   | 'Packed'
   | 'Shipped'
+  | 'Out for Delivery'
   | 'Delivered'
   | 'Completed'
   | 'Pre-order Pending'
@@ -82,6 +83,34 @@ export interface ProductSpec {
   value: string;
 }
 
+export interface ProductSizeGuideColumn {
+  key: string;
+  label: string;
+  convertible?: boolean;
+}
+
+export interface ProductSizeGuideRow {
+  size: string;
+  values: Record<string, string | { cm: string; in: string }>;
+}
+
+export interface ProductSizeGuideTable {
+  columns: ProductSizeGuideColumn[];
+  rows: ProductSizeGuideRow[];
+  supportsUnitToggle?: boolean;
+}
+
+export interface ProductSizeGuide {
+  title?: string;
+  subtitle?: string;
+  table?: ProductSizeGuideTable;
+  imageUrl?: string;
+  imageAlt?: string;
+  imageCaption?: string;
+  howToMeasure?: string[];
+  fitNote?: string;
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -97,6 +126,7 @@ export interface Product {
   images: string[];
   sizes: string[];
   colors: string[];
+  sizeGuide?: ProductSizeGuide;
   sellingPrice: number;
   discountPrice?: number;
   stockQuantity: number;
@@ -184,6 +214,11 @@ export interface Order {
   subtotal: number;
   discountAmount: number;
   couponCode?: string;
+  giftCardCode?: string;
+  giftCardDiscountAmount?: number;
+  loyaltyPointsEarned?: number;
+  loyaltyPointsRedeemed?: number;
+  loyaltyDiscountAmount?: number;
   deliveryCharge: number;
   totalAmount: number;
   paymentMethod: PaymentMethod;
@@ -201,6 +236,37 @@ export interface Order {
   statusHistory: StatusHistoryEntry[];
   createdAt: string;
   updatedAt: string;
+}
+
+export type LoyaltyTierName = 'Rookie' | 'Club Pro' | 'National Elite';
+
+export interface OrderLoyaltyEntry {
+  orderId: string;
+  orderNumber: string;
+  createdAt: string;
+  orderType: Order['orderType'];
+  status: Order['status'];
+  subtotal: number;
+  totalAmount: number;
+  eligibleSpend: number;
+  pointsEarned: number;
+  pointsRedeemed: number;
+  loyaltyDiscountAmount: number;
+  isVoided: boolean;
+}
+
+export interface LoyaltySummary {
+  availablePoints: number;
+  availableDiscountBdt: number;
+  totalEarned: number;
+  totalRedeemed: number;
+  bdtPerPointEarned: number;
+  bdtPerPointRedeemed: number;
+  tier: LoyaltyTierName;
+  nextTier: LoyaltyTierName | null;
+  pointsToNextTier: number;
+  tierProgressPct: number;
+  perOrder: OrderLoyaltyEntry[];
 }
 
 export interface QuotationBreakdown {
@@ -307,6 +373,16 @@ export interface Coupon {
   description: string;
 }
 
+export interface GiftCard {
+  id: string;
+  code: string;
+  initialBalance: number;
+  remainingBalance: number;
+  active: boolean;
+  expiresAt?: string;
+  description: string;
+}
+
 export interface Review {
   id: string;
   productId: string;
@@ -363,4 +439,69 @@ export interface StoreSettings {
   announcementText: string;
   announcementTextBn: string;
   manualPaymentInstructions: string;
+}
+
+export interface RestockNotificationSubscription {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  email: string;
+  selectedSize?: string;
+  selectedColor?: string;
+  status: 'waiting' | 'notified';
+  createdAt: string;
+  notifiedAt?: string;
+}
+
+export interface RestockNotificationDispatch {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  recipientEmail: string;
+  subject: string;
+  message: string;
+  sentAt: string;
+}
+
+export interface PriceAlertSubscription {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  email: string;
+  targetPrice: number;
+  priceAtSubscription: number;
+  status: 'waiting' | 'notified';
+  createdAt: string;
+  updatedAt?: string;
+  notifiedAt?: string;
+  triggeredPrice?: number;
+}
+
+export interface PriceAlertDispatch {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  recipientEmail: string;
+  previousPrice: number;
+  newPrice: number;
+  targetPrice: number;
+  subject: string;
+  message: string;
+  sentAt: string;
+}
+
+export interface ContactMessage {
+  id: string;
+  ticketNumber: string;
+  name: string;
+  phone: string;
+  email?: string;
+  subject?: string;
+  message: string;
+  status: 'New' | 'Reviewed' | 'Resolved';
+  createdAt: string;
 }

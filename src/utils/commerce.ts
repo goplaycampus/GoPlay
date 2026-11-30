@@ -2,11 +2,18 @@ import type {
   CartItem,
   Coupon,
   Expense,
+  GiftCard,
   Order,
   Product,
+  Review,
+  SportCategorySlug,
   SupplierScorecard,
   SupplierStatus,
 } from '../types';
+import {
+  calculateLoyaltyRedemption,
+  calculatePointsEarnedForCheckoutAmount,
+} from './loyalty';
 
 export function formatBDT(amount: number): string {
   const rounded = Math.round(Number.isFinite(amount) ? amount : 0);
@@ -79,19 +86,49 @@ export function calculateDeliveryCharge(
   return rates.nationwide;
 }
 
+export function validateGiftCardForRedemption(
+  giftCard: GiftCard | null | undefined,
+  referenceTimeMs: number = Date.now()
+): { valid: true; giftCard: GiftCard } | { valid: false; error: string } {
+  if (!giftCard || !giftCard.active) {
+    return { valid: false, error: 'Invalid or inactive gift card code.' };
+  }
+  if (giftCard.expiresAt) {
+    const expMs = Date.parse(giftCard.expiresAt);
+    if (Number.isFinite(expMs) && expMs < referenceTimeMs) {
+      return { valid: false, error: `Gift card ${giftCard.code} has expired.` };
+    }
+  }
+  if (!Number.isFinite(giftCard.remainingBalance) || giftCard.remainingBalance <= 0) {
+    return { valid: false, error: `Gift card ${giftCard.code} has no remaining balance.` };
+  }
+  return { valid: true, giftCard };
+}
+
 export function calculateCartTotals(
   items: CartItem[],
   division: string,
   district: string,
   coupon?: Coupon | null,
-  rates = { dhakaMetro: 70, dhakaSuburb: 100, nationwide: 130, freeThreshold: 3500 }
+  rates = { dhakaMetro: 70, dhakaSuburb: 100, nationwide: 130, freeThreshold: 3500 },
+  giftCard?: GiftCard | null,
+  referenceTimeMs: number = Date.now(),
+  loyaltyRedemption?: { requestedPoints?: number; availablePoints?: number } | null
 ): {
   subtotal: number;
   discountAmount: number;
+  loyaltyPointsRedeemed: number;
+  loyaltyDiscountAmount: number;
+  loyaltyApplied: boolean;
+  loyaltyPointsRemainingAfterOrder: number;
+  loyaltyPointsToEarn: number;
+  giftCardDiscountAmount: number;
   deliveryCharge: number;
   totalAmount: number;
   orderType: 'Ready Stock' | 'Pre-order' | 'Mixed';
   couponApplied: boolean;
+  giftCardApplied: boolean;
+  giftCardRemainingAfterOrder: number;
 } {
   const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
   const hasReady = items.some((i) => i.availabilityStatus === 'In Stock');
@@ -118,13 +155,51 @@ export function calculateCartTotals(
     rates
   );
 
+  const preLoyaltyTotal = netSubtotal + deliveryCharge;
+  const availablePoints = Math.max(0, Math.floor(loyaltyRedemption?.availablePoints ?? 0));
+  const requestedPoints = Math.max(0, Math.floor(loyaltyRedemption?.requestedPoints ?? 0));
+  const loyaltyResult = calculateLoyaltyRedemption({
+    availablePoints,
+    requestedPoints,
+    maxPayableBdt: preLoyaltyTotal,
+  });
+
+  const preGiftTotal = Math.max(0, preLoyaltyTotal - loyaltyResult.discountAmount);
+  let giftCardDiscountAmount = 0;
+  let giftCardApplied = false;
+  let giftCardRemainingAfterOrder = giftCard?.remainingBalance ?? 0;
+
+  const giftCheck = validateGiftCardForRedemption(giftCard, referenceTimeMs);
+  if (giftCheck.valid && preGiftTotal > 0) {
+    giftCardDiscountAmount = Math.min(giftCheck.giftCard.remainingBalance, preGiftTotal);
+    giftCardApplied = giftCardDiscountAmount > 0;
+    giftCardRemainingAfterOrder = Math.max(
+      0,
+      giftCheck.giftCard.remainingBalance - giftCardDiscountAmount
+    );
+  }
+
+  const eligibleSpendForEarn = Math.max(
+    0,
+    netSubtotal - loyaltyResult.discountAmount - giftCardDiscountAmount
+  );
+  const loyaltyPointsToEarn = calculatePointsEarnedForCheckoutAmount(eligibleSpendForEarn);
+
   return {
     subtotal,
     discountAmount,
+    loyaltyPointsRedeemed: loyaltyResult.pointsRedeemed,
+    loyaltyDiscountAmount: loyaltyResult.discountAmount,
+    loyaltyApplied: loyaltyResult.discountAmount > 0,
+    loyaltyPointsRemainingAfterOrder: loyaltyResult.remainingPoints,
+    loyaltyPointsToEarn,
+    giftCardDiscountAmount,
     deliveryCharge,
-    totalAmount: netSubtotal + deliveryCharge,
+    totalAmount: Math.max(0, preGiftTotal - giftCardDiscountAmount),
     orderType,
     couponApplied,
+    giftCardApplied,
+    giftCardRemainingAfterOrder,
   };
 }
 
@@ -233,7 +308,7 @@ export function calculateFinancialSummary(
   };
 }
 
-export function generateTrackingCode(prefix: 'ORD' | 'REQ' | 'B2B'): string {
+export function generateTrackingCode(prefix: 'ORD' | 'REQ' | 'B2B' | 'MSG'): string {
   const rand = Math.floor(1000 + Math.random() * 9000);
   const timePart = Date.now().toString().slice(-3);
   return `${prefix}-GPL-${timePart}${rand}`;
@@ -876,9 +951,22 @@ export function filterAndSortShopProducts(
   return filtered.sort((a, b) => {
     const priceA = getEffectiveProductPrice(a);
     const priceB = getEffectiveProductPrice(b);
-    if (filter.sortBy === 'price-asc') return priceA - priceB;
-    if (filter.sortBy === 'price-desc') return priceB - priceA;
-    if (filter.sortBy === 'newest') return b.updatedAt.localeCompare(a.updatedAt);
+    if (filter.sortBy === 'price-asc') {
+      return priceA - priceB || a.name.localeCompare(b.name);
+    }
+    if (filter.sortBy === 'price-desc') {
+      return priceB - priceA || a.name.localeCompare(b.name);
+    }
+    if (filter.sortBy === 'newest') {
+      const newArrivalDiff = Number(Boolean(b.isNewArrival)) - Number(Boolean(a.isNewArrival));
+      if (newArrivalDiff !== 0) return newArrivalDiff;
+      const timeA = Date.parse(a.updatedAt);
+      const timeB = Date.parse(b.updatedAt);
+      if (Number.isFinite(timeA) && Number.isFinite(timeB) && timeB !== timeA) {
+        return timeB - timeA;
+      }
+      return b.updatedAt.localeCompare(a.updatedAt);
+    }
     return (
       Number(Boolean(b.featured || b.isBestSeller)) -
       Number(Boolean(a.featured || a.isBestSeller))
@@ -985,3 +1073,835 @@ export function resolveRecentlyViewedProducts(
   }
   return resolved;
 }
+
+const RECOMMENDATION_STOP_WORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'that',
+  'this',
+  'your',
+  'play',
+  'goplay',
+  'gear',
+  'pro',
+  'pack',
+  'size',
+  'standard',
+  'model',
+  'grade',
+  'sample',
+  'listing',
+  'high',
+  'light',
+  'inch',
+  'days',
+  'bangladesh',
+  'pre',
+  'order',
+  'stock',
+  'ready',
+  'essentials',
+  'select',
+]);
+
+const RELATED_SPORT_CATEGORIES: Record<SportCategorySlug, SportCategorySlug[]> = {
+  cricket: ['sportswear', 'tech-recovery', 'running'],
+  football: ['sportswear', 'running', 'tech-recovery'],
+  'badminton-tennis': ['sportswear', 'gym-fitness', 'tech-recovery'],
+  'gym-fitness': ['sportswear', 'running', 'tech-recovery'],
+  running: ['sportswear', 'tech-recovery', 'gym-fitness'],
+  sportswear: ['running', 'football', 'cricket'],
+  'swimming-outdoor': ['sportswear', 'running', 'tech-recovery'],
+  'tech-recovery': ['running', 'gym-fitness', 'sportswear'],
+};
+
+export interface RecommendedProductEntry {
+  product: Product;
+  reason: string;
+  matchedTag?: string;
+}
+
+export interface RecommendationResult {
+  items: RecommendedProductEntry[];
+  isPersonalized: boolean;
+  primaryCategory?: SportCategorySlug;
+  primaryCategoryLabel?: string;
+  contextSignals: string[];
+}
+
+export function extractProductTags(product: Product): string[] {
+  const rawSegments = [
+    product.categoryLabel,
+    product.name,
+    product.brand,
+    ...product.specifications.map((s) => `${s.label} ${s.value}`),
+    product.description,
+  ];
+  const seen = new Set<string>();
+  const tags: string[] = [];
+
+  for (const segment of rawSegments) {
+    const tokens = segment
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, ' ')
+      .split(/\s+/);
+    for (const token of tokens) {
+      const clean = token.replace(/^-+|-+$/g, '');
+      if (clean.length < 3) continue;
+      if (/^\d+$/.test(clean)) continue;
+      if (RECOMMENDATION_STOP_WORDS.has(clean)) continue;
+      if (!seen.has(clean)) {
+        seen.add(clean);
+        tags.push(clean);
+      }
+    }
+  }
+  return tags;
+}
+
+function formatTagLabel(tag: string): string {
+  return tag
+    .split('-')
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ''))
+    .join('-');
+}
+
+export function getRecommendedProductsForHistory(
+  products: Product[],
+  recentlyViewed: Product[],
+  limit = 4
+): RecommendationResult {
+  if (limit <= 0 || products.length === 0) {
+    return {
+      items: [],
+      isPersonalized: false,
+      contextSignals: [],
+    };
+  }
+
+  const orderableStatusScore = (p: Product): number => {
+    if (p.availabilityStatus === 'In Stock') return 2;
+    if (p.availabilityStatus === 'Pre-order') return 1;
+    return 0;
+  };
+
+  if (recentlyViewed.length === 0) {
+    const starterPicks = [...products]
+      .filter((p) => orderableStatusScore(p) > 0)
+      .sort((a, b) => {
+        const scoreA =
+          orderableStatusScore(a) * 10 +
+          (a.featured ? 4 : 0) +
+          (a.isBestSeller ? 3 : 0) +
+          (a.isNewArrival ? 2 : 0);
+        const scoreB =
+          orderableStatusScore(b) * 10 +
+          (b.featured ? 4 : 0) +
+          (b.isBestSeller ? 3 : 0) +
+          (b.isNewArrival ? 2 : 0);
+        return scoreB - scoreA || a.name.localeCompare(b.name);
+      })
+      .slice(0, limit)
+      .map((product) => ({
+        product,
+        reason: product.isNewArrival
+          ? 'New Arrival Pick'
+          : product.isBestSeller
+          ? 'Athlete Best Seller'
+          : 'Featured Essential',
+      }));
+
+    return {
+      items: starterPicks,
+      isPersonalized: false,
+      contextSignals: [],
+    };
+  }
+
+  const viewedIds = new Set(recentlyViewed.map((p) => p.id));
+  const categoryWeights = new Map<SportCategorySlug, { weight: number; label: string }>();
+  const brandWeights = new Map<string, number>();
+  const tagWeights = new Map<string, number>();
+
+  recentlyViewed.forEach((viewed, idx) => {
+    const recencyWeight = Math.max(1, recentlyViewed.length - idx);
+    const existingCat = categoryWeights.get(viewed.category);
+    categoryWeights.set(viewed.category, {
+      weight: (existingCat?.weight ?? 0) + recencyWeight,
+      label: viewed.categoryLabel,
+    });
+    brandWeights.set(viewed.brand, (brandWeights.get(viewed.brand) ?? 0) + recencyWeight);
+
+    const tags = extractProductTags(viewed).slice(0, 10);
+    for (const tag of tags) {
+      tagWeights.set(tag, (tagWeights.get(tag) ?? 0) + recencyWeight);
+    }
+  });
+
+  const primaryViewed = recentlyViewed[0];
+  const sortedCategories = Array.from(categoryWeights.entries()).sort(
+    (a, b) => b[1].weight - a[1].weight
+  );
+  const primaryCategory = sortedCategories[0]?.[0] ?? primaryViewed.category;
+  const primaryCategoryLabel = sortedCategories[0]?.[1].label ?? primaryViewed.categoryLabel;
+
+  const relatedCategoryWeight = new Map<SportCategorySlug, { weight: number; sourceLabel: string }>();
+  for (const [catSlug, info] of sortedCategories) {
+    const neighbors = RELATED_SPORT_CATEGORIES[catSlug] ?? [];
+    neighbors.forEach((neighbor, nIdx) => {
+      if (categoryWeights.has(neighbor)) return;
+      const bonus = info.weight * Math.max(1, neighbors.length - nIdx);
+      const prev = relatedCategoryWeight.get(neighbor);
+      if (!prev || bonus > prev.weight) {
+        relatedCategoryWeight.set(neighbor, { weight: bonus, sourceLabel: info.label });
+      }
+    });
+  }
+
+  const candidates = products.filter((p) => !viewedIds.has(p.id));
+  const scored = candidates.map((candidate) => {
+    const availScore = orderableStatusScore(candidate);
+    const catInfo = categoryWeights.get(candidate.category);
+    const relInfo = relatedCategoryWeight.get(candidate.category);
+    const brandWeight = brandWeights.get(candidate.brand) ?? 0;
+
+    const candidateTags = extractProductTags(candidate);
+    let bestTag = '';
+    let bestTagScore = 0;
+    let totalTagScore = 0;
+    let sharedTagCount = 0;
+
+    const categoryStopToken = candidate.categoryLabel.toLowerCase();
+    for (const tag of candidateTags) {
+      const w = tagWeights.get(tag);
+      if (!w) continue;
+      sharedTagCount += 1;
+      const contribution = Math.min(w, 6);
+      totalTagScore += contribution;
+      if (!categoryStopToken.includes(tag) && contribution > bestTagScore) {
+        bestTagScore = contribution;
+        bestTag = tag;
+      }
+    }
+    const cappedTagScore = Math.min(totalTagScore, 18);
+
+    const score =
+      (availScore > 0 ? 1000 : 0) +
+      (catInfo ? catInfo.weight * 25 : 0) +
+      (relInfo ? relInfo.weight * 5 : 0) +
+      brandWeight * 6 +
+      cappedTagScore * 3 +
+      availScore * 2 +
+      (candidate.featured || candidate.isBestSeller ? 1.5 : 0) +
+      (candidate.isNewArrival ? 1 : 0);
+
+    let reason = `Pairs with ${primaryCategoryLabel}`;
+    if (catInfo) {
+      reason = bestTag
+        ? `${candidate.categoryLabel} · ${formatTagLabel(bestTag)}`
+        : `More in ${candidate.categoryLabel}`;
+    } else if (bestTag && sharedTagCount > 0) {
+      reason = `Matches "${formatTagLabel(bestTag)}"`;
+    } else if (brandWeight > 0) {
+      reason = `From ${candidate.brand}`;
+    } else if (relInfo) {
+      reason = `Pairs with ${relInfo.sourceLabel}`;
+    } else if (candidate.isBestSeller || candidate.featured) {
+      reason = 'Popular Athlete Pick';
+    }
+
+    return {
+      product: candidate,
+      score,
+      reason,
+      matchedTag: bestTag || undefined,
+    };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.product.name.localeCompare(b.product.name));
+  const selected = scored.slice(0, limit);
+
+  const signalSet = new Set<string>();
+  const contextSignals: string[] = [];
+  for (const [, info] of sortedCategories.slice(0, 2)) {
+    if (!signalSet.has(info.label)) {
+      signalSet.add(info.label);
+      contextSignals.push(info.label);
+    }
+  }
+  for (const entry of selected) {
+    if (entry.matchedTag) {
+      const label = formatTagLabel(entry.matchedTag);
+      if (!signalSet.has(label) && contextSignals.length < 4) {
+        signalSet.add(label);
+        contextSignals.push(label);
+      }
+    }
+  }
+
+  return {
+    items: selected.map(({ product, reason, matchedTag }) => ({
+      product,
+      reason,
+      matchedTag,
+    })),
+    isPersonalized: true,
+    primaryCategory,
+    primaryCategoryLabel,
+    contextSignals,
+  };
+}
+
+export interface ReviewValidationResult {
+  valid: boolean;
+  error?: string;
+}
+
+export interface RatingBreakdownRow {
+  stars: 5 | 4 | 3 | 2 | 1;
+  count: number;
+  percentage: number;
+}
+
+export interface ProductReviewSummary {
+  totalCount: number;
+  averageRating: number;
+  productReviews: Review[];
+  filteredReviews: Review[];
+  breakdown: RatingBreakdownRow[];
+}
+
+export function validateReviewInput(input: {
+  customerName: string;
+  rating: number;
+  comment: string;
+}): ReviewValidationResult {
+  const name = input.customerName.trim();
+  const comment = input.comment.trim();
+  const rating = Number(input.rating);
+
+  if (name.length < 2) {
+    return { valid: false, error: 'Please enter your name (at least 2 characters).' };
+  }
+  if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+    return { valid: false, error: 'Please select a star rating between 1 and 5.' };
+  }
+  if (comment.length < 5) {
+    return { valid: false, error: 'Please write a review comment (at least 5 characters).' };
+  }
+  return { valid: true };
+}
+
+export function mergeUniqueReviews(incoming: Review[], existing: Review[] = []): Review[] {
+  const byId = new Map<string, Review>();
+  for (const rev of existing) {
+    if (rev?.id) byId.set(rev.id, rev);
+  }
+  for (const rev of incoming) {
+    if (rev?.id) byId.set(rev.id, rev);
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
+}
+
+export function computeProductReviewSummary(
+  reviews: Review[],
+  productId: string,
+  ratingFilter: number | 'all' = 'all'
+): ProductReviewSummary {
+  const productReviews = reviews
+    .filter((r) => r.productId === productId && r.approved !== false)
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+  const totalCount = productReviews.length;
+  const sum = productReviews.reduce((acc, r) => acc + Math.min(5, Math.max(1, Math.round(r.rating))), 0);
+  const averageRating = totalCount > 0 ? Math.round((sum / totalCount) * 10) / 10 : 0;
+
+  const counts: Record<1 | 2 | 3 | 4 | 5, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+  for (const r of productReviews) {
+    const clamped = Math.min(5, Math.max(1, Math.round(r.rating))) as 1 | 2 | 3 | 4 | 5;
+    counts[clamped] += 1;
+  }
+
+  const starsList: Array<5 | 4 | 3 | 2 | 1> = [5, 4, 3, 2, 1];
+  const breakdown: RatingBreakdownRow[] = starsList.map((stars) => ({
+    stars,
+    count: counts[stars],
+    percentage: totalCount > 0 ? Math.round((counts[stars] / totalCount) * 100) : 0,
+  }));
+
+  const filteredReviews =
+    ratingFilter === 'all'
+      ? productReviews
+      : productReviews.filter((r) => Math.round(r.rating) === ratingFilter);
+
+  return {
+    totalCount,
+    averageRating,
+    productReviews,
+    filteredReviews,
+    breakdown,
+  };
+}
+
+export const ORDER_SHIPPING_STAGES = [
+  { key: 'Order Received', label: 'Order Received', description: 'Order logged in GoPlay queue' },
+  { key: 'Confirmed', label: 'Confirmed', description: 'Order details & payment verified' },
+  { key: 'Packed', label: 'Packed', description: 'QC checked & securely packaged' },
+  { key: 'Shipped', label: 'Shipped', description: 'Handed to courier partner' },
+  { key: 'Delivered', label: 'Delivered', description: 'Delivered to customer address' },
+] as const;
+
+export const PREORDER_SOURCING_STAGES = [
+  { key: 'Order Confirmed', label: 'Order Confirmed' },
+  { key: 'Supplier Processing', label: 'Supplier Processing' },
+  { key: 'In Transit', label: 'In Transit to BD' },
+  { key: 'Quality Checked', label: 'Quality Checked' },
+  { key: 'Out for Delivery', label: 'Out for Delivery' },
+  { key: 'Delivered', label: 'Delivered' },
+] as const;
+
+export interface ShippingMilestone {
+  stage: string;
+  label: string;
+  description: string;
+  state: 'completed' | 'current' | 'upcoming' | 'halted';
+  timestamp?: string;
+  note?: string;
+}
+
+export interface OrderMilestonePlan {
+  milestones: ShippingMilestone[];
+  preOrderMilestones: ShippingMilestone[];
+  progressPct: number;
+  currentStageIndex: number;
+  isHalted: boolean;
+  haltedNote?: string;
+  haltedTimestamp?: string;
+}
+
+function mapStatusToStageIndex(status: Order['status']): number {
+  switch (status) {
+    case 'Order Received':
+      return 0;
+    case 'Confirmed':
+    case 'Pre-order Pending':
+      return 1;
+    case 'Processing':
+    case 'Supplier Processing':
+    case 'Packed':
+      return 2;
+    case 'Shipped':
+    case 'Out for Delivery':
+    case 'Delayed':
+      return 3;
+    case 'Delivered':
+    case 'Completed':
+      return 4;
+    default:
+      return -1;
+  }
+}
+
+function findHistoryMatch(
+  history: Order['statusHistory'],
+  aliases: string[]
+): { timestamp?: string; note?: string } | undefined {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const entry = history[i];
+    if (aliases.includes(entry.status)) {
+      return { timestamp: entry.timestamp, note: entry.note };
+    }
+  }
+  return undefined;
+}
+
+const STAGE_ALIASES: Record<string, string[]> = {
+  'Order Received': ['Order Received'],
+  Confirmed: ['Confirmed', 'Pre-order Pending'],
+  Packed: ['Packed', 'Processing', 'Supplier Processing'],
+  Shipped: ['Shipped', 'Out for Delivery', 'Delayed'],
+  Delivered: ['Delivered', 'Completed'],
+};
+
+export function buildOrderShippingMilestones(order: Order): OrderMilestonePlan {
+  const history = Array.isArray(order.statusHistory) ? order.statusHistory : [];
+  const isHalted =
+    order.status === 'Cancelled' || order.status === 'Refunded' || order.status === 'Returned';
+
+  let currentStageIndex = mapStatusToStageIndex(order.status);
+  if (isHalted) {
+    let highestReached = 0;
+    for (const entry of history) {
+      const idx = mapStatusToStageIndex(entry.status as Order['status']);
+      if (idx > highestReached) highestReached = idx;
+    }
+    currentStageIndex = highestReached;
+  }
+
+  const milestones: ShippingMilestone[] = ORDER_SHIPPING_STAGES.map((stageDef, idx) => {
+    const match = findHistoryMatch(history, STAGE_ALIASES[stageDef.key] || [stageDef.key]);
+    let state: ShippingMilestone['state'] = 'upcoming';
+    if (isHalted) {
+      state = idx <= currentStageIndex && (match || idx === 0) ? 'completed' : 'upcoming';
+    } else if (order.status === 'Delivered' || order.status === 'Completed') {
+      state = 'completed';
+    } else if (idx < currentStageIndex) {
+      state = 'completed';
+    } else if (idx === currentStageIndex) {
+      state = 'current';
+    }
+
+    return {
+      stage: stageDef.key,
+      label: stageDef.label,
+      description: stageDef.description,
+      state,
+      timestamp: match?.timestamp,
+      note: match?.note,
+    };
+  });
+
+  const haltedMatch = isHalted ? findHistoryMatch(history, [order.status]) : undefined;
+  const progressPct = isHalted
+    ? Math.round((Math.max(0, currentStageIndex) / (ORDER_SHIPPING_STAGES.length - 1)) * 100)
+    : order.status === 'Delivered' || order.status === 'Completed'
+    ? 100
+    : Math.round((Math.max(0, currentStageIndex) / (ORDER_SHIPPING_STAGES.length - 1)) * 100);
+
+  let preOrderMilestones: ShippingMilestone[] = [];
+  if (order.preOrderStatus) {
+    const preIdxMap: Record<string, number> = {
+      'Awaiting Confirmation': 0,
+      'Awaiting Payment': 0,
+      'Order Confirmed': 0,
+      'Supplier Processing': 1,
+      'Sourcing Completed': 1,
+      'In Transit': 2,
+      Received: 3,
+      'Quality Checked': 3,
+      'Out for Delivery': 4,
+      Delivered: 5,
+    };
+    const activePreIdx = preIdxMap[order.preOrderStatus] ?? 0;
+    const preHalted =
+      order.preOrderStatus === 'Cancelled' ||
+      order.preOrderStatus === 'Refund Processing' ||
+      order.preOrderStatus === 'Refunded';
+
+    preOrderMilestones = PREORDER_SOURCING_STAGES.map((st, idx) => ({
+      stage: st.key,
+      label: st.label,
+      description: '',
+      state: preHalted
+        ? 'upcoming'
+        : order.preOrderStatus === 'Delivered' || idx < activePreIdx
+        ? 'completed'
+        : idx === activePreIdx
+        ? 'current'
+        : 'upcoming',
+    }));
+  }
+
+  return {
+    milestones,
+    preOrderMilestones,
+    progressPct,
+    currentStageIndex,
+    isHalted,
+    haltedNote: haltedMatch?.note,
+    haltedTimestamp: haltedMatch?.timestamp,
+  };
+}
+
+export const ACCOUNT_ORDER_PROGRESS_STAGES = [
+  { key: 'Processing', label: 'Processing' },
+  { key: 'Shipped', label: 'Shipped' },
+  { key: 'Out for Delivery', label: 'Out for Delivery' },
+  { key: 'Delivered', label: 'Delivered' },
+] as const;
+
+const ACCOUNT_STAGE_ALIASES: Record<string, string[]> = {
+  Processing: [
+    'Processing',
+    'Order Received',
+    'Confirmed',
+    'Pre-order Pending',
+    'Supplier Processing',
+    'Packed',
+  ],
+  Shipped: ['Shipped', 'Delayed'],
+  'Out for Delivery': ['Out for Delivery'],
+  Delivered: ['Delivered', 'Completed'],
+};
+
+function mapOrderToAccountStageIndex(
+  status: Order['status'],
+  preOrderStatus?: Order['preOrderStatus']
+): number {
+  switch (status) {
+    case 'Order Received':
+    case 'Confirmed':
+    case 'Pre-order Pending':
+    case 'Processing':
+    case 'Supplier Processing':
+    case 'Packed':
+      return 0;
+    case 'Shipped':
+    case 'Delayed':
+      return preOrderStatus === 'Out for Delivery' ? 2 : 1;
+    case 'Out for Delivery':
+      return 2;
+    case 'Delivered':
+    case 'Completed':
+      return 3;
+    default:
+      return -1;
+  }
+}
+
+export interface AccountOrderProgressStep {
+  key: string;
+  label: string;
+  state: ShippingMilestone['state'];
+  timestamp?: string;
+  note?: string;
+}
+
+export interface AccountOrderProgressPlan {
+  steps: AccountOrderProgressStep[];
+  progressPct: number;
+  connectorPct: number;
+  currentStageIndex: number;
+  currentStageLabel: string;
+  subStatusLabel?: string;
+  isActiveLive: boolean;
+  isHalted: boolean;
+  haltedStatus?: Order['status'];
+  haltedNote?: string;
+  haltedTimestamp?: string;
+  preOrderStatus?: string;
+  courierSummary?: string;
+  estimatedDeliveryPeriod?: string;
+  lastUpdatedAt: string;
+}
+
+export function buildAccountOrderProgress(order: Order): AccountOrderProgressPlan {
+  const history = Array.isArray(order.statusHistory) ? order.statusHistory : [];
+  const isHalted =
+    order.status === 'Cancelled' || order.status === 'Refunded' || order.status === 'Returned';
+
+  let currentStageIndex = mapOrderToAccountStageIndex(order.status, order.preOrderStatus);
+  if (isHalted) {
+    let highestReached = 0;
+    for (const entry of history) {
+      const idx = mapOrderToAccountStageIndex(entry.status as Order['status']);
+      if (idx > highestReached) highestReached = idx;
+    }
+    currentStageIndex = highestReached;
+  }
+
+  const isCompletedOrder = order.status === 'Delivered' || order.status === 'Completed';
+
+  const steps: AccountOrderProgressStep[] = ACCOUNT_ORDER_PROGRESS_STAGES.map((stageDef, idx) => {
+    const match = findHistoryMatch(history, ACCOUNT_STAGE_ALIASES[stageDef.key] || [stageDef.key]);
+    let state: ShippingMilestone['state'] = 'upcoming';
+    if (isHalted) {
+      state = idx <= currentStageIndex && (match || idx === 0) ? 'completed' : 'upcoming';
+    } else if (isCompletedOrder) {
+      state = 'completed';
+    } else if (idx < currentStageIndex) {
+      state = 'completed';
+    } else if (idx === currentStageIndex) {
+      state = 'current';
+    }
+
+    return {
+      key: stageDef.key,
+      label: stageDef.label,
+      state,
+      timestamp: match?.timestamp,
+      note: match?.note,
+    };
+  });
+
+  const safeIdx = Math.max(0, currentStageIndex);
+  const currentStep = steps[safeIdx] ?? steps[0];
+  const currentStageLabel = isHalted
+    ? order.status
+    : isCompletedOrder
+    ? 'Delivered'
+    : currentStep.label;
+
+  const progressPct = isHalted
+    ? Math.round(((safeIdx + 1) / ACCOUNT_ORDER_PROGRESS_STAGES.length) * 100)
+    : isCompletedOrder
+    ? 100
+    : Math.round(((safeIdx + 1) / ACCOUNT_ORDER_PROGRESS_STAGES.length) * 100);
+
+  const connectorPct = isHalted || isCompletedOrder
+    ? isCompletedOrder
+      ? 100
+      : Math.round((safeIdx / (ACCOUNT_ORDER_PROGRESS_STAGES.length - 1)) * 100)
+    : Math.round((safeIdx / (ACCOUNT_ORDER_PROGRESS_STAGES.length - 1)) * 100);
+
+  const subStatusLabel =
+    !isHalted && order.status !== currentStageLabel ? order.status : undefined;
+
+  const haltedMatch = isHalted ? findHistoryMatch(history, [order.status]) : undefined;
+  const courierParts = [order.courierName?.trim(), order.trackingNumber?.trim()].filter(
+    (part): part is string => Boolean(part)
+  );
+
+  return {
+    steps,
+    progressPct,
+    connectorPct,
+    currentStageIndex: safeIdx,
+    currentStageLabel,
+    subStatusLabel,
+    isActiveLive: !isHalted && !isCompletedOrder,
+    isHalted,
+    haltedStatus: isHalted ? order.status : undefined,
+    haltedNote: haltedMatch?.note,
+    haltedTimestamp: haltedMatch?.timestamp,
+    preOrderStatus: order.preOrderStatus,
+    courierSummary: courierParts.length > 0 ? courierParts.join(' · ') : undefined,
+    estimatedDeliveryPeriod: order.estimatedDeliveryPeriod,
+    lastUpdatedAt: order.updatedAt || order.createdAt,
+  };
+}
+
+export type ThemeMode = 'light' | 'dark';
+
+export const THEME_STORAGE_KEY = 'goplay_theme_v1';
+
+export function resolveInitialTheme(
+  storedValue: string | null | undefined,
+  systemPrefersDark: boolean
+): ThemeMode {
+  if (storedValue === 'dark' || storedValue === 'light') {
+    return storedValue;
+  }
+  return systemPrefersDark ? 'dark' : 'light';
+}
+
+export function toggleThemeMode(current: ThemeMode): ThemeMode {
+  return current === 'dark' ? 'light' : 'dark';
+}
+
+export const NEWSLETTER_STORAGE_KEY = 'goplay_newsletter_subscribers_v1';
+
+export interface NewsletterSubscriber {
+  id: string;
+  email: string;
+  subscribedAt: string;
+  source: 'footer';
+  status: 'subscribed';
+}
+
+export function normalizeNewsletterEmail(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function isValidNewsletterEmail(raw: string): boolean {
+  const normalized = normalizeNewsletterEmail(raw);
+  if (!normalized || normalized.length > 254) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized);
+}
+
+export function parseStoredNewsletterSubscribers(raw: string | null): NewsletterSubscriber[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: NewsletterSubscriber[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Partial<NewsletterSubscriber>;
+      if (typeof rec.email !== 'string') continue;
+      const email = normalizeNewsletterEmail(rec.email);
+      if (!isValidNewsletterEmail(email) || seen.has(email)) continue;
+      seen.add(email);
+      result.push({
+        id: typeof rec.id === 'string' && rec.id.trim() ? rec.id : `sub-${email}`,
+        email,
+        subscribedAt:
+          typeof rec.subscribedAt === 'string' && rec.subscribedAt.trim()
+            ? rec.subscribedAt
+            : new Date().toISOString(),
+        source: 'footer',
+        status: 'subscribed',
+      });
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export type NewsletterSubscribeResult =
+  | {
+      ok: true;
+      alreadySubscribed: boolean;
+      subscriber: NewsletterSubscriber;
+      subscribers: NewsletterSubscriber[];
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export function subscribeNewsletterEmail(
+  existing: NewsletterSubscriber[],
+  rawEmail: string,
+  nowIso: string = new Date().toISOString()
+): NewsletterSubscribeResult {
+  const email = normalizeNewsletterEmail(rawEmail);
+  if (!email) {
+    return { ok: false, error: 'Please enter an email address.' };
+  }
+  if (!isValidNewsletterEmail(email)) {
+    return { ok: false, error: 'Please enter a valid email address (e.g., name@example.com).' };
+  }
+
+  const existingMatch = existing.find((s) => normalizeNewsletterEmail(s.email) === email);
+  if (existingMatch) {
+    return {
+      ok: true,
+      alreadySubscribed: true,
+      subscriber: existingMatch,
+      subscribers: existing,
+    };
+  }
+
+  const subscriber: NewsletterSubscriber = {
+    id: `sub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    email,
+    subscribedAt: nowIso,
+    source: 'footer',
+    status: 'subscribed',
+  };
+
+  return {
+    ok: true,
+    alreadySubscribed: false,
+    subscriber,
+    subscribers: [subscriber, ...existing],
+  };
+}
+
+export function unsubscribeNewsletterEmail(
+  existing: NewsletterSubscriber[],
+  rawEmail: string
+): NewsletterSubscriber[] {
+  const email = normalizeNewsletterEmail(rawEmail);
+  if (!email) return existing;
+  return existing.filter((s) => normalizeNewsletterEmail(s.email) !== email);
+}
+

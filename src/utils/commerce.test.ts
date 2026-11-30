@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAccountOrderProgress,
+  buildOrderShippingMilestones,
   buildSalesReportCsv,
   buildSalesReportFilename,
   calculateCartTotals,
@@ -12,20 +14,32 @@ import {
   calculateSupplierWeightedScore,
   computeShopFilterFacets,
   escapeCsvCell,
+  extractProductTags,
   filterAndSortShopProducts,
   formatBDT,
   formatSalesPeriodLabel,
   getCartUpsellSuggestions,
   getCatalogPriceBounds,
   getComplementaryProducts,
+  getRecommendedProductsForHistory,
+  isValidNewsletterEmail,
+  computeProductReviewSummary,
+  mergeUniqueReviews,
   normalizeBangladeshPhone,
+  parseStoredNewsletterSubscribers,
   parseStoredProductIds,
   RECENTLY_VIEWED_LIMIT,
   recordRecentlyViewedProductId,
+  resolveInitialTheme,
   resolveRecentlyViewedProducts,
+  subscribeNewsletterEmail,
+  toggleThemeMode,
+  unsubscribeNewsletterEmail,
   validateBangladeshPhone,
+  validateGiftCardForRedemption,
+  validateReviewInput,
 } from './commerce';
-import type { CartItem, Coupon, Expense, Order, Product } from '../types';
+import type { CartItem, Coupon, Expense, GiftCard, Order, Product, Review } from '../types';
 
 test('Bangladesh phone validation accepts standard 01X and +8801X formats', () => {
   assert.equal(validateBangladeshPhone('01711223344'), true);
@@ -812,6 +826,605 @@ test('Recently viewed helpers deduplicate, cap at 5, resolve products, and safel
     resolved.map((p) => p.id),
     ['p3', 'p6', 'p5', 'p2', 'p1']
   );
+});
+
+test('Product review helpers validate inputs, aggregate ratings by productId, filter stars, and deduplicate', () => {
+  assert.equal(validateReviewInput({ customerName: 'A', rating: 5, comment: 'Great bat!' }).valid, false);
+  assert.equal(validateReviewInput({ customerName: 'Tanvir', rating: 6, comment: 'Great bat!' }).valid, false);
+  assert.equal(validateReviewInput({ customerName: 'Tanvir', rating: 4, comment: 'Ok' }).valid, false);
+  assert.equal(validateReviewInput({ customerName: 'Tanvir', rating: 4, comment: 'Balanced bat weight.' }).valid, true);
+
+  const makeReview = (id: string, productId: string, rating: number, createdAt: string): Review => ({
+    id,
+    productId,
+    productName: `Product ${productId}`,
+    customerName: `User ${id}`,
+    rating,
+    comment: `Review ${id}`,
+    verifiedPurchase: false,
+    approved: true,
+    createdAt,
+  });
+
+  const existing: Review[] = [
+    makeReview('r1', 'prod-1', 4, '2026-11-20T10:00:00Z'),
+    makeReview('r2', 'prod-2', 2, '2026-11-21T10:00:00Z'),
+  ];
+  const incoming: Review[] = [
+    makeReview('r3', 'prod-1', 5, '2026-11-24T12:00:00Z'),
+    makeReview('r1', 'prod-1', 4, '2026-11-20T10:00:00Z'), // duplicate id
+  ];
+
+  const merged = mergeUniqueReviews(incoming, existing);
+  assert.deepEqual(
+    merged.map((r) => r.id),
+    ['r3', 'r2', 'r1']
+  );
+
+  const summary = computeProductReviewSummary(merged, 'prod-1');
+  assert.equal(summary.totalCount, 2);
+  assert.equal(summary.averageRating, 4.5);
+  assert.deepEqual(
+    summary.productReviews.map((r) => r.id),
+    ['r3', 'r1']
+  );
+  assert.equal(summary.breakdown.find((b) => b.stars === 5)?.count, 1);
+  assert.equal(summary.breakdown.find((b) => b.stars === 5)?.percentage, 50);
+  assert.equal(summary.breakdown.find((b) => b.stars === 4)?.count, 1);
+
+  const onlyFiveStars = computeProductReviewSummary(merged, 'prod-1', 5);
+  assert.deepEqual(
+    onlyFiveStars.filteredReviews.map((r) => r.id),
+    ['r3']
+  );
+
+  const emptySummary = computeProductReviewSummary(merged, 'prod-99');
+  assert.equal(emptySummary.totalCount, 0);
+  assert.equal(emptySummary.averageRating, 0);
+});
+
+test('buildOrderShippingMilestones maps standard, delivered, pre-order, and halted orders cleanly', () => {
+  const baseOrder: Order = {
+    id: 'ord-1',
+    orderNumber: 'ORD-GPL-1001',
+    customerEmail: 'demo@example.com',
+    shippingAddress: {
+      fullName: 'Test User',
+      phone: '+8801711223344',
+      email: 'demo@example.com',
+      division: 'Sylhet',
+      district: 'Sylhet',
+      upazila: 'Kumargaon',
+      fullAddress: 'Varsity Gate',
+    },
+    items: [],
+    orderType: 'Ready Stock',
+    subtotal: 2000,
+    discountAmount: 0,
+    deliveryCharge: 130,
+    totalAmount: 2130,
+    paymentMethod: 'Cash on Delivery',
+    paymentStatus: 'COD Upon Delivery',
+    status: 'Shipped',
+    estimatedDeliveryPeriod: '3-5 business days',
+    courierName: 'Steadfast',
+    trackingNumber: 'SF-123',
+    statusHistory: [
+      { status: 'Order Received', timestamp: '2026-11-21T09:00:00Z', note: 'Placed' },
+      { status: 'Confirmed', timestamp: '2026-11-21T10:00:00Z', note: 'Verified' },
+      { status: 'Packed', timestamp: '2026-11-22T11:00:00Z', note: 'Wrapped' },
+      { status: 'Shipped', timestamp: '2026-11-22T15:00:00Z', note: 'Handed to courier' },
+    ],
+    createdAt: '2026-11-21T09:00:00Z',
+    updatedAt: '2026-11-22T15:00:00Z',
+  };
+
+  const shippedPlan = buildOrderShippingMilestones(baseOrder);
+  assert.equal(shippedPlan.isHalted, false);
+  assert.equal(shippedPlan.progressPct, 75);
+  assert.deepEqual(
+    shippedPlan.milestones.map((m) => m.state),
+    ['completed', 'completed', 'completed', 'current', 'upcoming']
+  );
+  assert.equal(shippedPlan.milestones[3].note, 'Handed to courier');
+
+  const deliveredPlan = buildOrderShippingMilestones({
+    ...baseOrder,
+    status: 'Delivered',
+    preOrderStatus: 'In Transit',
+  });
+  assert.equal(deliveredPlan.progressPct, 100);
+  assert.ok(deliveredPlan.milestones.every((m) => m.state === 'completed'));
+  assert.equal(deliveredPlan.preOrderMilestones[2].state, 'current');
+
+  const cancelledPlan = buildOrderShippingMilestones({
+    ...baseOrder,
+    status: 'Cancelled',
+    statusHistory: [
+      { status: 'Order Received', timestamp: '2026-11-21T09:00:00Z', note: 'Placed' },
+      { status: 'Confirmed', timestamp: '2026-11-21T10:00:00Z', note: 'Verified' },
+      { status: 'Cancelled', timestamp: '2026-11-21T12:00:00Z', note: 'Customer cancelled' },
+    ],
+  });
+  assert.equal(cancelledPlan.isHalted, true);
+  assert.equal(cancelledPlan.haltedNote, 'Customer cancelled');
+  assert.deepEqual(
+    cancelledPlan.milestones.map((m) => m.state),
+    ['completed', 'completed', 'upcoming', 'upcoming', 'upcoming']
+  );
+});
+
+test('resolveInitialTheme and toggleThemeMode handle stored values and system preference cleanly', () => {
+  assert.equal(resolveInitialTheme('dark', false), 'dark');
+  assert.equal(resolveInitialTheme('light', true), 'light');
+  assert.equal(resolveInitialTheme(null, true), 'dark');
+  assert.equal(resolveInitialTheme(null, false), 'light');
+  assert.equal(resolveInitialTheme('invalid-value', true), 'dark');
+  assert.equal(toggleThemeMode('light'), 'dark');
+  assert.equal(toggleThemeMode('dark'), 'light');
+});
+
+test('filterAndSortShopProducts sorts accurately by price-asc, price-desc, newest (New Arrivals), and featured', () => {
+  const makeItem = (
+    id: string,
+    name: string,
+    sellingPrice: number,
+    opts: {
+      discountPrice?: number;
+      isNewArrival?: boolean;
+      featured?: boolean;
+      isBestSeller?: boolean;
+      updatedAt?: string;
+    } = {}
+  ): Product => ({
+    id,
+    sku: `GPL-${id}`,
+    name,
+    nameBn: name,
+    brand: 'GoPlay',
+    category: 'cricket',
+    categoryLabel: 'Cricket',
+    model: 'M1',
+    description: 'Desc',
+    descriptionBn: 'Desc',
+    specifications: [],
+    images: [],
+    sizes: ['Standard'],
+    colors: ['Black'],
+    sellingPrice,
+    discountPrice: opts.discountPrice,
+    stockQuantity: 10,
+    reorderPoint: 2,
+    inventoryClass: 'A',
+    availabilityStatus: 'In Stock',
+    deliveryEstimate: '2-3 days',
+    warrantyInfo: 'Standard',
+    returnEligibility: '7 days',
+    countryOfOrigin: 'BD',
+    weightDimensions: '0.5 kg',
+    featured: opts.featured,
+    isBestSeller: opts.isBestSeller,
+    isNewArrival: opts.isNewArrival,
+    updatedAt: opts.updatedAt ?? '2026-11-20T10:00:00Z',
+  });
+
+  const sampleCatalog: Product[] = [
+    makeItem('a', 'Alpha Bat', 3500, { featured: true, updatedAt: '2026-11-20T10:00:00Z' }),
+    makeItem('b', 'Beta Ball', 900, { isNewArrival: true, updatedAt: '2026-11-18T10:00:00Z' }),
+    makeItem('c', 'Gamma Shoes', 4200, { discountPrice: 2800, updatedAt: '2026-11-22T10:00:00Z' }),
+    makeItem('d', 'Delta Gloves', 1900, { isNewArrival: true, updatedAt: '2026-11-21T10:00:00Z' }),
+  ];
+
+  const baseFilter = {
+    categories: [] as string[],
+    brands: [] as string[],
+    availability: 'all',
+    size: 'all',
+    minPrice: 0,
+    maxPrice: 10000,
+    quickPreset: 'all' as const,
+    searchQuery: '',
+  };
+
+  // Price: Low to High uses effective price (discountPrice 2800 for Gamma Shoes)
+  assert.deepEqual(
+    filterAndSortShopProducts(sampleCatalog, { ...baseFilter, sortBy: 'price-asc' }).map((p) => p.id),
+    ['b', 'd', 'c', 'a']
+  );
+
+  // Price: High to Low uses effective price
+  assert.deepEqual(
+    filterAndSortShopProducts(sampleCatalog, { ...baseFilter, sortBy: 'price-desc' }).map((p) => p.id),
+    ['a', 'c', 'd', 'b']
+  );
+
+  // New Arrivals puts isNewArrival items first (newest updatedAt first), then non-new items by updatedAt desc
+  assert.deepEqual(
+    filterAndSortShopProducts(sampleCatalog, { ...baseFilter, sortBy: 'newest' }).map((p) => p.id),
+    ['d', 'b', 'c', 'a']
+  );
+
+  // Featured puts featured/best-seller items first
+  assert.deepEqual(
+    filterAndSortShopProducts(sampleCatalog, { ...baseFilter, sortBy: 'featured' }).map((p) => p.id),
+    ['a', 'b', 'c', 'd']
+  );
+});
+
+test('extractProductTags and getRecommendedProductsForHistory recommend items by recently viewed categories, tags, and brands', () => {
+  const makeProd = (
+    id: string,
+    name: string,
+    category: Product['category'],
+    categoryLabel: string,
+    brand: string,
+    description: string,
+    opts: {
+      availabilityStatus?: Product['availabilityStatus'];
+      featured?: boolean;
+      isBestSeller?: boolean;
+      isNewArrival?: boolean;
+    } = {}
+  ): Product => ({
+    id,
+    sku: `SKU-${id}`,
+    name,
+    nameBn: name,
+    brand,
+    category,
+    categoryLabel,
+    model: 'M1',
+    description,
+    descriptionBn: description,
+    specifications: [],
+    images: [],
+    sizes: ['Standard'],
+    colors: ['Black'],
+    sellingPrice: 1500,
+    stockQuantity: 8,
+    reorderPoint: 2,
+    inventoryClass: 'A',
+    availabilityStatus: opts.availabilityStatus ?? 'In Stock',
+    deliveryEstimate: '2-3 days',
+    warrantyInfo: 'Standard',
+    returnEligibility: '7 days',
+    countryOfOrigin: 'BD',
+    weightDimensions: '0.5 kg',
+    featured: opts.featured,
+    isBestSeller: opts.isBestSeller,
+    isNewArrival: opts.isNewArrival,
+    updatedAt: '2026-11-20T10:00:00Z',
+  });
+
+  const catalog: Product[] = [
+    makeProd('cri-bat', 'Kashmir Willow Cricket Bat', 'cricket', 'Cricket', 'GoPlay Select', 'Leather ball cricket bat with cane handle', { featured: true }),
+    makeProd('cri-gloves', 'Leather Batting Gloves', 'cricket', 'Cricket', 'Strikeline', 'Supple leather palm batting gloves for cricket'),
+    makeProd('cri-ball', 'Club Leather Cricket Ball', 'cricket', 'Cricket', 'Crown Seam', 'Hand stitched 4-piece leather cricket ball'),
+    makeProd('cri-oos', 'Out of Stock Bat Cover', 'cricket', 'Cricket', 'GoPlay Select', 'Canvas cricket bat cover', { availabilityStatus: 'Out of Stock' }),
+    makeProd('bad-grip', 'Textured Handle Overgrip', 'badminton-tennis', 'Badminton & Tennis', 'CourtCraft', 'Tacky leather-feel handle grip tape', { isNewArrival: true }),
+    makeProd('spt-jersey', 'Match Training Jersey', 'sportswear', 'Sportswear', 'GoPlay Select', 'Breathable moisture-wicking training jersey', { isBestSeller: true }),
+    makeProd('ftb-ball', 'Match Pro Football', 'football', 'Football', 'Veloce Pitch', 'Thermo-bonded size 5 match football'),
+  ];
+
+  const tags = extractProductTags(catalog[0]);
+  assert.ok(tags.includes('kashmir'));
+  assert.ok(tags.includes('willow'));
+  assert.ok(tags.includes('leather'));
+  assert.ok(!tags.includes('the'));
+
+  // Empty history falls back to starter picks with isPersonalized: false
+  const starter = getRecommendedProductsForHistory(catalog, [], 4);
+  assert.equal(starter.isPersonalized, false);
+  assert.equal(starter.items.length, 4);
+  assert.ok(starter.items.every((entry) => entry.product.availabilityStatus !== 'Out of Stock'));
+
+  // Viewing the cricket bat excludes it and ranks same-category in-stock Cricket items first,
+  // while keeping Out of Stock items out of top recommendations and leveraging shared brand/tags
+  const rec = getRecommendedProductsForHistory(catalog, [catalog[0]], 4);
+  assert.equal(rec.isPersonalized, true);
+  assert.equal(rec.primaryCategory, 'cricket');
+  assert.equal(rec.items.length, 4);
+  assert.ok(!rec.items.some((entry) => entry.product.id === 'cri-bat'));
+  assert.deepEqual(rec.items.slice(0, 2).map((e) => e.product.id).sort(), ['cri-ball', 'cri-gloves']);
+  // Next items should favor Sportswear (same brand GoPlay Select + related sport) / shared leather/handle tags over Out of Stock
+  assert.ok(!rec.items.some((entry) => entry.product.id === 'cri-oos'));
+  assert.ok(rec.contextSignals.includes('Cricket'));
+});
+
+test('newsletter subscription helpers validate emails, deduplicate subscribers, parse storage, and unsubscribe cleanly', () => {
+  assert.equal(isValidNewsletterEmail('athlete@goplay.bd'), true);
+  assert.equal(isValidNewsletterEmail('bad-email'), false);
+  assert.equal(isValidNewsletterEmail('   '), false);
+
+  const invalid = subscribeNewsletterEmail([], 'not-valid');
+  assert.equal(invalid.ok, false);
+
+  const first = subscribeNewsletterEmail([], '  Player1@GoPlay.bd ', '2026-11-25T10:00:00Z');
+  assert.equal(first.ok, true);
+  if (first.ok) {
+    assert.equal(first.alreadySubscribed, false);
+    assert.equal(first.subscriber.email, 'player1@goplay.bd');
+    assert.equal(first.subscribers.length, 1);
+
+    // Duplicate email (case-insensitive) does not add a second record
+    const dup = subscribeNewsletterEmail(first.subscribers, 'PLAYER1@goplay.bd');
+    assert.equal(dup.ok, true);
+    if (dup.ok) {
+      assert.equal(dup.alreadySubscribed, true);
+      assert.equal(dup.subscribers.length, 1);
+    }
+
+    const second = subscribeNewsletterEmail(first.subscribers, 'coach@goplay.bd', '2026-11-25T10:05:00Z');
+    assert.equal(second.ok, true);
+    if (second.ok) {
+      assert.equal(second.subscribers.length, 2);
+      assert.equal(second.subscribers[0].email, 'coach@goplay.bd');
+
+      // Storage roundtrip ignores invalid/duplicate items
+      const serialized = JSON.stringify([
+        ...second.subscribers,
+        { id: 'bad', email: 'invalid-email' },
+        { id: 'dup', email: 'COACH@goplay.bd' },
+      ]);
+      const parsed = parseStoredNewsletterSubscribers(serialized);
+      assert.equal(parsed.length, 2);
+
+      // Unsubscribe removes cleanly
+      const afterUnsub = unsubscribeNewsletterEmail(parsed, 'Player1@goplay.bd');
+      assert.deepEqual(
+        afterUnsub.map((s) => s.email),
+        ['coach@goplay.bd']
+      );
+    }
+  }
+
+  assert.deepEqual(parseStoredNewsletterSubscribers('corrupted-json'), []);
+});
+
+test('validateGiftCardForRedemption and calculateCartTotals apply gift card discounts accurately', () => {
+  const activeCard: GiftCard = {
+    id: 'gc-1',
+    code: 'GIFT500',
+    initialBalance: 500,
+    remainingBalance: 500,
+    active: true,
+    description: '৳500 Gift Card',
+  };
+  const largeCard: GiftCard = {
+    id: 'gc-2',
+    code: 'GIFT5000',
+    initialBalance: 5000,
+    remainingBalance: 5000,
+    active: true,
+    description: '৳5,000 Gift Card',
+  };
+  const expiredCard: GiftCard = {
+    id: 'gc-3',
+    code: 'OLD100',
+    initialBalance: 500,
+    remainingBalance: 500,
+    active: true,
+    expiresAt: '2025-01-01T00:00:00Z',
+    description: 'Expired Card',
+  };
+  const emptyCard: GiftCard = {
+    id: 'gc-4',
+    code: 'ZERO',
+    initialBalance: 500,
+    remainingBalance: 0,
+    active: true,
+    description: 'Empty Card',
+  };
+
+  const refTime = Date.parse('2026-11-26T00:00:00Z');
+  assert.equal(validateGiftCardForRedemption(activeCard, refTime).valid, true);
+  assert.equal(validateGiftCardForRedemption(expiredCard, refTime).valid, false);
+  assert.equal(validateGiftCardForRedemption(emptyCard, refTime).valid, false);
+  assert.equal(validateGiftCardForRedemption(null, refTime).valid, false);
+
+  const items: CartItem[] = [
+    {
+      productId: 'p1',
+      sku: 'SKU-1',
+      name: 'Match Football',
+      brand: 'Veloce Pitch',
+      image: '',
+      unitPrice: 1950,
+      quantity: 1,
+      selectedSize: 'Size 5',
+      selectedColor: 'White',
+      availabilityStatus: 'In Stock',
+      deliveryEstimate: '2-3 days',
+    },
+  ];
+  const coupon: Coupon = {
+    id: 'c1',
+    code: 'GOPLAY100',
+    discountType: 'fixed',
+    value: 100,
+    minOrderAmount: 1500,
+    active: true,
+    description: '৳100 off',
+  };
+  const rates = { dhakaMetro: 70, dhakaSuburb: 100, nationwide: 130, freeThreshold: 3500 };
+
+  // Subtotal 1950 - Coupon 100 = 1850 + 70 Dhaka Metro = 1920 pre-gift -> Gift500 reduces total to 1420
+  const partial = calculateCartTotals(items, 'Dhaka', 'Dhaka Metro', coupon, rates, activeCard, refTime);
+  assert.equal(partial.subtotal, 1950);
+  assert.equal(partial.discountAmount, 100);
+  assert.equal(partial.deliveryCharge, 70);
+  assert.equal(partial.giftCardApplied, true);
+  assert.equal(partial.giftCardDiscountAmount, 500);
+  assert.equal(partial.giftCardRemainingAfterOrder, 0);
+  assert.equal(partial.totalAmount, 1420);
+
+  // Excess gift card balance (5000) covers entire 1920 and preserves 3080 balance
+  const excess = calculateCartTotals(items, 'Dhaka', 'Dhaka Metro', coupon, rates, largeCard, refTime);
+  assert.equal(excess.giftCardApplied, true);
+  assert.equal(excess.giftCardDiscountAmount, 1920);
+  assert.equal(excess.totalAmount, 0);
+  assert.equal(excess.giftCardRemainingAfterOrder, 3080);
+
+  // Expired or zero-balance card applies zero discount
+  const expiredRes = calculateCartTotals(items, 'Dhaka', 'Dhaka Metro', null, rates, expiredCard, refTime);
+  assert.equal(expiredRes.giftCardApplied, false);
+  assert.equal(expiredRes.giftCardDiscountAmount, 0);
+  assert.equal(expiredRes.totalAmount, 2020);
+});
+
+test('buildAccountOrderProgress formats 4-stage real-time progress bar (Processing, Shipped, Out for Delivery, Delivered)', () => {
+  const baseOrder: Order = {
+    id: 'ord-acc-1',
+    orderNumber: 'ORD-GPL-2001',
+    customerEmail: 'demo@example.com',
+    shippingAddress: {
+      fullName: 'Test User',
+      phone: '+8801711223344',
+      email: 'demo@example.com',
+      division: 'Sylhet',
+      district: 'Sylhet',
+      upazila: 'Kumargaon',
+      fullAddress: 'Varsity Gate',
+    },
+    items: [],
+    orderType: 'Ready Stock',
+    subtotal: 2000,
+    discountAmount: 0,
+    deliveryCharge: 130,
+    totalAmount: 2130,
+    paymentMethod: 'Cash on Delivery',
+    paymentStatus: 'COD Upon Delivery',
+    status: 'Order Received',
+    estimatedDeliveryPeriod: '3-5 business days',
+    statusHistory: [{ status: 'Order Received', timestamp: '2026-11-21T09:00:00Z', note: 'Placed' }],
+    createdAt: '2026-11-21T09:00:00Z',
+    updatedAt: '2026-11-21T09:00:00Z',
+  };
+
+  const processing = buildAccountOrderProgress(baseOrder);
+  assert.deepEqual(
+    processing.steps.map((s) => s.label),
+    ['Processing', 'Shipped', 'Out for Delivery', 'Delivered']
+  );
+  assert.equal(processing.progressPct, 25);
+  assert.equal(processing.connectorPct, 0);
+  assert.equal(processing.currentStageLabel, 'Processing');
+  assert.equal(processing.subStatusLabel, 'Order Received');
+  assert.equal(processing.isActiveLive, true);
+  assert.deepEqual(
+    processing.steps.map((s) => s.state),
+    ['current', 'upcoming', 'upcoming', 'upcoming']
+  );
+  assert.equal(processing.courierSummary, undefined);
+
+  const shipped = buildAccountOrderProgress({
+    ...baseOrder,
+    status: 'Shipped',
+    courierName: 'Steadfast',
+    trackingNumber: 'SF-123',
+    statusHistory: [
+      { status: 'Order Received', timestamp: '2026-11-21T09:00:00Z', note: 'Placed' },
+      { status: 'Processing', timestamp: '2026-11-22T09:00:00Z', note: 'Packing items' },
+      { status: 'Shipped', timestamp: '2026-11-22T15:00:00Z', note: 'Dispatched' },
+    ],
+  });
+  assert.equal(shipped.progressPct, 50);
+  assert.equal(shipped.connectorPct, 33);
+  assert.equal(shipped.currentStageLabel, 'Shipped');
+  assert.equal(shipped.subStatusLabel, undefined);
+  assert.equal(shipped.courierSummary, 'Steadfast · SF-123');
+  assert.equal(shipped.isActiveLive, true);
+  assert.deepEqual(
+    shipped.steps.map((s) => s.state),
+    ['completed', 'current', 'upcoming', 'upcoming']
+  );
+
+  const outForDelivery = buildAccountOrderProgress({
+    ...baseOrder,
+    status: 'Out for Delivery',
+    courierName: 'Steadfast',
+    trackingNumber: 'SF-123',
+    statusHistory: [
+      { status: 'Processing', timestamp: '2026-11-22T09:00:00Z', note: 'Packing' },
+      { status: 'Shipped', timestamp: '2026-11-22T15:00:00Z', note: 'Dispatched' },
+      { status: 'Out for Delivery', timestamp: '2026-11-23T08:30:00Z', note: 'Rider assigned' },
+    ],
+  });
+  assert.equal(outForDelivery.progressPct, 75);
+  assert.equal(outForDelivery.connectorPct, 67);
+  assert.equal(outForDelivery.currentStageLabel, 'Out for Delivery');
+  assert.equal(outForDelivery.isActiveLive, true);
+  assert.deepEqual(
+    outForDelivery.steps.map((s) => s.state),
+    ['completed', 'completed', 'current', 'upcoming']
+  );
+
+  const delivered = buildAccountOrderProgress({
+    ...baseOrder,
+    status: 'Delivered',
+  });
+  assert.equal(delivered.progressPct, 100);
+  assert.equal(delivered.connectorPct, 100);
+  assert.equal(delivered.currentStageLabel, 'Delivered');
+  assert.equal(delivered.isActiveLive, false);
+  assert.ok(delivered.steps.every((s) => s.state === 'completed'));
+
+  const cancelled = buildAccountOrderProgress({
+    ...baseOrder,
+    status: 'Cancelled',
+    statusHistory: [
+      { status: 'Order Received', timestamp: '2026-11-21T09:00:00Z', note: 'Placed' },
+      { status: 'Cancelled', timestamp: '2026-11-21T12:00:00Z', note: 'Out of stock' },
+    ],
+  });
+  assert.equal(cancelled.isHalted, true);
+  assert.equal(cancelled.isActiveLive, false);
+  assert.equal(cancelled.haltedStatus, 'Cancelled');
+  assert.equal(cancelled.currentStageLabel, 'Cancelled');
+  assert.equal(cancelled.haltedNote, 'Out of stock');
+  assert.deepEqual(
+    cancelled.steps.map((s) => s.state),
+    ['completed', 'upcoming', 'upcoming', 'upcoming']
+  );
+});
+
+test('calculateCartTotals applies loyalty points without losing free-shipping eligibility and previews points earned', () => {
+  const items: CartItem[] = [
+    {
+      productId: 'p1',
+      sku: 'SKU-1',
+      name: 'Kashmir Willow Bat',
+      brand: 'GoPlay Select',
+      image: '',
+      unitPrice: 3550,
+      quantity: 1,
+      selectedSize: 'SH',
+      selectedColor: 'Natural',
+      availabilityStatus: 'In Stock',
+      deliveryEstimate: '2-3 days',
+    },
+  ];
+  const rates = { dhakaMetro: 70, dhakaSuburb: 100, nationwide: 130, freeThreshold: 3500 };
+
+  const withLoyalty = calculateCartTotals(
+    items,
+    'Sylhet',
+    'Sylhet',
+    null,
+    rates,
+    null,
+    Date.now(),
+    { requestedPoints: 151, availablePoints: 151 }
+  );
+
+  assert.equal(withLoyalty.deliveryCharge, 0);
+  assert.equal(withLoyalty.loyaltyApplied, true);
+  assert.equal(withLoyalty.loyaltyPointsRedeemed, 151);
+  assert.equal(withLoyalty.loyaltyDiscountAmount, 151);
+  assert.equal(withLoyalty.loyaltyPointsRemainingAfterOrder, 0);
+  assert.equal(withLoyalty.totalAmount, 3399);
+  // 3550 - 151 = 3399 -> floor(3399 / 25) = 135 pts earned
+  assert.equal(withLoyalty.loyaltyPointsToEarn, 135);
 });
 
 

@@ -2,12 +2,19 @@ import type {
   AuditLog,
   B2BEnquiry,
   CategoryInfo,
+  ContactMessage,
   Coupon,
   Expense,
+  GiftCard,
   InventoryTransaction,
+  LoyaltySummary,
   Order,
+  PriceAlertDispatch,
+  PriceAlertSubscription,
   Product,
   ProductRequest,
+  RestockNotificationDispatch,
+  RestockNotificationSubscription,
   Review,
   StoreSettings,
   Supplier,
@@ -52,12 +59,19 @@ export const api = {
       products: Product[];
       settings: StoreSettings;
       reviews: Review[];
+      coupons?: Coupon[];
     }>('/api/catalog'),
 
   validateCoupon: (code: string, subtotal: number) =>
     apiFetch<{ coupon: Coupon }>('/api/coupons/validate', {
       method: 'POST',
       body: JSON.stringify({ code, subtotal }),
+    }),
+
+  validateGiftCard: (code: string) =>
+    apiFetch<{ giftCard: GiftCard }>('/api/gift-cards/validate', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
     }),
 
   login: (email: string, password: string) =>
@@ -73,7 +87,14 @@ export const api = {
     }),
 
   getMe: () =>
-    apiFetch<{ user: UserAccount; orders: Order[]; requests: ProductRequest[] }>('/api/auth/me'),
+    apiFetch<{
+      user: UserAccount;
+      orders: Order[];
+      requests: ProductRequest[];
+      loyalty?: LoyaltySummary;
+      priceAlerts?: PriceAlertSubscription[];
+      priceAlertDispatches?: PriceAlertDispatch[];
+    }>('/api/auth/me'),
 
   addAddress: (address: UserAccount['savedAddresses'][number]) =>
     apiFetch<{ user: UserAccount }>('/api/auth/address', {
@@ -92,8 +113,10 @@ export const api = {
     paymentMethod: Order['paymentMethod'];
     paymentReference?: string;
     couponCode?: string;
+    giftCardCode?: string;
+    loyaltyPointsToRedeem?: number;
   }) =>
-    apiFetch<{ order: Order }>('/api/orders', {
+    apiFetch<{ order: Order; loyalty?: LoyaltySummary }>('/api/orders', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -150,6 +173,18 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  submitContactMessage: (payload: {
+    name: string;
+    phone: string;
+    email?: string;
+    subject?: string;
+    message: string;
+  }) =>
+    apiFetch<{ ticket: ContactMessage }>('/api/contact', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   submitReview: (payload: {
     productId: string;
     customerName: string;
@@ -161,6 +196,44 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  subscribeRestockNotification: (
+    productId: string,
+    payload: { email: string; selectedSize?: string; selectedColor?: string }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      alreadySubscribed: boolean;
+      subscription: RestockNotificationSubscription;
+      message: string;
+    }>(`/api/products/${encodeURIComponent(productId)}/notify-me`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  subscribePriceAlert: (
+    productId: string,
+    payload: { email: string; targetPrice: number }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      alreadySubscribed: boolean;
+      updatedExisting: boolean;
+      subscription: PriceAlertSubscription;
+      message: string;
+    }>(`/api/products/${encodeURIComponent(productId)}/price-alert`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cancelPriceAlert: (
+    productId: string,
+    payload: { subscriptionId?: string; email?: string }
+  ) =>
+    apiFetch<{ ok: boolean }>(`/api/products/${encodeURIComponent(productId)}/price-alert`, {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    }),
+
   // Admin endpoints
   adminOverview: () =>
     apiFetch<{
@@ -168,10 +241,15 @@ export const api = {
       orders: Order[];
       requests: ProductRequest[];
       b2bEnquiries: B2BEnquiry[];
+      contactMessages?: ContactMessage[];
       suppliers: Supplier[];
       expenses: Expense[];
       coupons: Coupon[];
       reviews: Review[];
+      restockSubscriptions?: RestockNotificationSubscription[];
+      restockDispatches?: RestockNotificationDispatch[];
+      priceAlertSubscriptions?: PriceAlertSubscription[];
+      priceAlertDispatches?: PriceAlertDispatch[];
       inventoryTransactions: InventoryTransaction[];
       auditLogs: AuditLog[];
       settings: StoreSettings;
@@ -184,8 +262,15 @@ export const api = {
       body: JSON.stringify(product),
     }),
 
-  adminUpdateProduct: (id: string, updates: Partial<Product>) =>
-    apiFetch<{ product: Product }>(`/api/admin/products/${id}`, {
+  adminUpdateProduct: (
+    id: string,
+    updates: Partial<Omit<Product, 'discountPrice'>> & { discountPrice?: number | null }
+  ) =>
+    apiFetch<{
+      product: Product;
+      automatedNotificationsSent?: number;
+      priceDropNotificationsSent?: number;
+    }>(`/api/admin/products/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(updates),
     }),
@@ -211,6 +296,12 @@ export const api = {
     apiFetch<{ enquiry: B2BEnquiry }>(`/api/admin/b2b/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(updates),
+    }),
+
+  adminUpdateContactMessage: (id: string, status: ContactMessage['status']) =>
+    apiFetch<{ message: ContactMessage }>(`/api/admin/contact/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
     }),
 
   adminCreateSupplier: (supplier: Partial<Supplier>) =>

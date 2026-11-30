@@ -2,6 +2,7 @@ import type {
   CategoryInfo,
   Coupon,
   Expense,
+  GiftCard,
   Order,
   Product,
   ProductRequest,
@@ -20,6 +21,10 @@ export const IMG_GYM = '/src/assets/images/cat_gym_strength_1795587905760.jpg';
 export const IMG_RUNNING = '/src/assets/images/cat_running_endurance_1795587905803.jpg';
 export const IMG_SWIMMING = '/src/assets/images/cat_swimming_outdoor_1795587906036.jpg';
 export const IMG_TECH_RECOVERY = '/src/assets/images/cat_tech_recovery_1795587906665.jpg';
+
+export const IMG_SIZE_CHART_CRICKET_BAT = '/src/assets/images/size_chart_cricket_bat_1795709293605.jpg';
+export const IMG_SIZE_CHART_FOOTBALL_BOOTS = '/src/assets/images/size_chart_football_boots_1795709293653.jpg';
+export const IMG_SIZE_CHART_SPORTSWEAR_FIT = '/src/assets/images/size_chart_sportswear_fit_1795709294399.jpg';
 
 export const CATEGORIES: CategoryInfo[] = [
   {
@@ -111,6 +116,44 @@ export const SEED_PRODUCTS: Product[] = [
     images: [IMG_CRICKET],
     sizes: ['Short Handle (SH)', 'Long Handle (LH)'],
     colors: ['Natural Willow / Charcoal'],
+    sizeGuide: {
+      title: 'Apex Kashmir Willow Bat — Handle & Sweet-Spot Spec',
+      subtitle: 'Orthographic blade geometry and player height pairing for SH and LH willow profiles.',
+      imageUrl: IMG_SIZE_CHART_CRICKET_BAT,
+      imageAlt: 'Orthographic cricket bat measurement diagram showing handle length, total bat length, blade width, and sweet-spot zone',
+      imageCaption: 'Blade width adheres to 108mm MCC standard; SH measures 840–851mm total length while LH extends handle reach to 870–873mm.',
+      table: {
+        supportsUnitToggle: true,
+        columns: [
+          { key: 'size', label: 'Handle Option' },
+          { key: 'height', label: 'Batter Height', convertible: true },
+          { key: 'batLength', label: 'Bat Length', convertible: true },
+          { key: 'sweetSpot', label: 'Sweet Spot Zone', convertible: true },
+          { key: 'weight', label: 'Pickup Weight' },
+        ],
+        rows: [
+          {
+            size: 'Short Handle (SH)',
+            values: {
+              height: { cm: '168–185 cm', in: '66–73 in' },
+              batLength: { cm: '85.1 cm', in: '33.5 in' },
+              sweetSpot: { cm: '20–45 cm from toe', in: '7.9–17.7 in from toe' },
+              weight: '1,160–1,200 g',
+            },
+          },
+          {
+            size: 'Long Handle (LH)',
+            values: {
+              height: { cm: '185 cm+', in: '73 in+' },
+              batLength: { cm: '87.3 cm', in: '34.4 in' },
+              sweetSpot: { cm: '22–46 cm from toe', in: '8.7–18.1 in from toe' },
+              weight: '1,180–1,210 g',
+            },
+          },
+        ],
+      },
+      fitNote: 'Choose Short Handle (SH) for standard club stances up to 6ft 1in; select Long Handle (LH) for taller batters needing extra top-hand leverage.',
+    },
     purchaseCost: 2650,
     landedCost: 2800,
     sellingPrice: 3650,
@@ -365,6 +408,70 @@ export const SEED_PRODUCTS: Product[] = [
     images: [IMG_FOOTBALL],
     sizes: ['EU 40', 'EU 41', 'EU 42', 'EU 43', 'EU 44'],
     colors: ['Carbon Black / Electric Lime'],
+    sizeGuide: {
+      title: 'Vector Knit FG/Turf Boots — Last & Foot Length Chart',
+      subtitle: 'Measured inside the heel-cup to toe-box last with knit collar arch guidance.',
+      imageUrl: IMG_SIZE_CHART_FOOTBALL_BOOTS,
+      imageAlt: 'Technical football boot measurement diagram illustrating heel-to-toe foot length, arch support zone, and soleplate forefoot width',
+      imageCaption: 'True-to-last dimensions measured flat; allow 0.5 cm clearance for padded grip socks.',
+      table: {
+        supportsUnitToggle: true,
+        columns: [
+          { key: 'size', label: 'EU Size' },
+          { key: 'uk', label: 'UK' },
+          { key: 'us', label: 'US (Men)' },
+          { key: 'footLength', label: 'Foot Length', convertible: true },
+          { key: 'forefootWidth', label: 'Sole Width', convertible: true },
+        ],
+        rows: [
+          {
+            size: 'EU 40',
+            values: {
+              uk: 'UK 6',
+              us: 'US 7',
+              footLength: { cm: '25.0 cm', in: '9.8 in' },
+              forefootWidth: { cm: '9.5 cm', in: '3.7 in' },
+            },
+          },
+          {
+            size: 'EU 41',
+            values: {
+              uk: 'UK 7',
+              us: 'US 8',
+              footLength: { cm: '25.8 cm', in: '10.2 in' },
+              forefootWidth: { cm: '9.7 cm', in: '3.8 in' },
+            },
+          },
+          {
+            size: 'EU 42',
+            values: {
+              uk: 'UK 7.5',
+              us: 'US 8.5',
+              footLength: { cm: '26.5 cm', in: '10.4 in' },
+              forefootWidth: { cm: '9.9 cm', in: '3.9 in' },
+            },
+          },
+          {
+            size: 'EU 43',
+            values: {
+              uk: 'UK 8.5',
+              us: 'US 9.5',
+              footLength: { cm: '27.3 cm', in: '10.7 in' },
+              forefootWidth: { cm: '10.1 cm', in: '4.0 in' },
+            },
+          },
+          {
+            size: 'EU 44',
+            values: {
+              uk: 'UK 9.5',
+              us: 'US 10.5',
+              footLength: { cm: '28.0 cm', in: '11.0 in' },
+              forefootWidth: { cm: '10.3 cm', in: '4.1 in' },
+            },
+          },
+        ],
+      },
+    },
     purchaseCost: 3900,
     landedCost: 4250,
     sellingPrice: 5250,
@@ -505,6 +612,44 @@ export const SEED_PRODUCTS: Product[] = [
     images: [IMG_BADMINTON],
     sizes: ['4U G5 (Pre-strung 24 lbs)'],
     colors: ['Stealth Matte Black / Lime'],
+    sizeGuide: {
+      title: 'AeroCarbon 4U G5 — Frame & Grip Specification Chart',
+      subtitle: 'Single-specification 4U G5 tournament frame paired with standard badminton weight and grip benchmarks.',
+      table: {
+        supportsUnitToggle: true,
+        columns: [
+          { key: 'size', label: 'Racket Spec' },
+          { key: 'frameWeight', label: 'Unstrung Mass' },
+          { key: 'gripCirc', label: 'Grip Circumference', convertible: true },
+          { key: 'totalLength', label: 'Racket Length', convertible: true },
+          { key: 'balance', label: 'Balance Point' },
+        ],
+        rows: [
+          {
+            size: '4U G5 (Pre-strung 24 lbs)',
+            values: {
+              frameWeight: '82 g ± 2 g',
+              gripCirc: { cm: '8.1 cm', in: '3.19 in' },
+              totalLength: { cm: '67.5 cm', in: '26.6 in' },
+              balance: '295 mm (Even-Head)',
+            },
+          },
+          {
+            size: '3U G4 (Club Reference)',
+            values: {
+              frameWeight: '87 g ± 2 g',
+              gripCirc: { cm: '8.4 cm', in: '3.31 in' },
+              totalLength: { cm: '67.5 cm', in: '26.6 in' },
+              balance: '290 mm (Balanced)',
+            },
+          },
+        ],
+      },
+      howToMeasure: [
+        'G5 is the agile standard grip diameter (~8.1 cm) suited to fast finger-power wrist swaps and PU overgrips.',
+        'Measure from your lateral palm crease to the tip of your ring finger; add one 0.60mm overgrip if you prefer G4 thickness.',
+      ],
+    },
     purchaseCost: 2400,
     landedCost: 2600,
     sellingPrice: 3350,
@@ -788,6 +933,45 @@ export const SEED_PRODUCTS: Product[] = [
     images: [IMG_GYM],
     sizes: ['S (26–31")', 'M (30–35")', 'L (34–39")'],
     colors: ['Matte Black'],
+    sizeGuide: {
+      title: '10mm Lever Powerlifting Belt — Navel Brace Sizing',
+      subtitle: 'Measure horizontally over your navel while lightly braced—do not order by trouser waist size.',
+      table: {
+        supportsUnitToggle: true,
+        columns: [
+          { key: 'size', label: 'Belt Size' },
+          { key: 'waist', label: 'Navel Waist', convertible: true },
+          { key: 'leverRange', label: 'Usable Buckle Span', convertible: true },
+          { key: 'thickness', label: 'Profile' },
+        ],
+        rows: [
+          {
+            size: 'S (26–31")',
+            values: {
+              waist: { cm: '66–79 cm', in: '26–31 in' },
+              leverRange: { cm: '64–81 cm', in: '25–32 in' },
+              thickness: '10mm · 4" Uniform',
+            },
+          },
+          {
+            size: 'M (30–35")',
+            values: {
+              waist: { cm: '76–89 cm', in: '30–35 in' },
+              leverRange: { cm: '74–91 cm', in: '29–36 in' },
+              thickness: '10mm · 4" Uniform',
+            },
+          },
+          {
+            size: 'L (34–39")',
+            values: {
+              waist: { cm: '86–99 cm', in: '34–39 in' },
+              leverRange: { cm: '84–102 cm', in: '33–40 in' },
+              thickness: '10mm · 4" Uniform',
+            },
+          },
+        ],
+      },
+    },
     purchaseCost: 3400,
     landedCost: 3750,
     sellingPrice: 4650,
@@ -928,6 +1112,64 @@ export const SEED_PRODUCTS: Product[] = [
     images: [IMG_SPORTSWEAR_TECH],
     sizes: ['S', 'M', 'L', 'XL', 'XXL'],
     colors: ['Obsidian / Electric Lime', 'Pure White / Charcoal'],
+    sizeGuide: {
+      title: 'AeroMesh Jersey — Flat-Lay Garment Measurements',
+      subtitle: 'Actual 145gsm micro-eyelet garment measurements across chest, body length, and shoulder span.',
+      imageUrl: IMG_SIZE_CHART_SPORTSWEAR_FIT,
+      imageAlt: 'Flat-lay athletic jersey sizing diagram marking shoulder-to-shoulder span, chest width, and collar-to-hem body length',
+      imageCaption: 'Athletic regular fit graded for humid match conditions. Chest width shown flat; full chest equals 2x flat width.',
+      table: {
+        supportsUnitToggle: true,
+        columns: [
+          { key: 'size', label: 'Size' },
+          { key: 'chest', label: 'Chest (Full)', convertible: true },
+          { key: 'length', label: 'Body Length', convertible: true },
+          { key: 'shoulder', label: 'Shoulder Span', convertible: true },
+        ],
+        rows: [
+          {
+            size: 'S',
+            values: {
+              chest: { cm: '94–99 cm', in: '37.0–39.0 in' },
+              length: { cm: '68.0 cm', in: '26.8 in' },
+              shoulder: { cm: '43.0 cm', in: '16.9 in' },
+            },
+          },
+          {
+            size: 'M',
+            values: {
+              chest: { cm: '100–106 cm', in: '39.4–41.7 in' },
+              length: { cm: '71.0 cm', in: '28.0 in' },
+              shoulder: { cm: '45.5 cm', in: '17.9 in' },
+            },
+          },
+          {
+            size: 'L',
+            values: {
+              chest: { cm: '107–112 cm', in: '42.1–44.1 in' },
+              length: { cm: '73.5 cm', in: '28.9 in' },
+              shoulder: { cm: '47.5 cm', in: '18.7 in' },
+            },
+          },
+          {
+            size: 'XL',
+            values: {
+              chest: { cm: '113–119 cm', in: '44.5–46.9 in' },
+              length: { cm: '76.0 cm', in: '29.9 in' },
+              shoulder: { cm: '49.5 cm', in: '19.5 in' },
+            },
+          },
+          {
+            size: 'XXL',
+            values: {
+              chest: { cm: '120–126 cm', in: '47.2–49.6 in' },
+              length: { cm: '78.5 cm', in: '30.9 in' },
+              shoulder: { cm: '52.0 cm', in: '20.5 in' },
+            },
+          },
+        ],
+      },
+    },
     purchaseCost: 440,
     landedCost: 480,
     sellingPrice: 790,
@@ -1002,11 +1244,11 @@ export const SEED_PRODUCTS: Product[] = [
     purchaseCost: 560,
     landedCost: 600,
     sellingPrice: 920,
-    stockQuantity: 10,
+    stockQuantity: 0,
     reorderPoint: 4,
     inventoryClass: 'B',
-    availabilityStatus: 'In Stock',
-    deliveryEstimate: '2–3 business days',
+    availabilityStatus: 'Out of Stock',
+    deliveryEstimate: 'Currently out of stock — register below for restock alerts',
     warrantyInfo: 'Stitching inspection before dispatch',
     returnEligibility: '7-day unworn exchange',
     countryOfOrigin: 'Bangladesh (Sample Listing)',
@@ -1347,6 +1589,42 @@ export const SEED_COUPONS: Coupon[] = [
     minOrderAmount: 3000,
     active: true,
     description: '5% off on multi-item orders ৳3,000 or above',
+  },
+  {
+    id: 'cpn-03',
+    code: 'GPKIT8',
+    discountType: 'percent',
+    value: 8,
+    minOrderAmount: 2000,
+    active: true,
+    description: '8% off on Match-Day Kits & bundles ৳2,000 or above',
+  },
+];
+
+export const SEED_GIFT_CARDS: GiftCard[] = [
+  {
+    id: 'gc-01',
+    code: 'GIFT500',
+    initialBalance: 500,
+    remainingBalance: 500,
+    active: true,
+    description: '৳500 GoPlay Digital Gift Card',
+  },
+  {
+    id: 'gc-02',
+    code: 'GIFT1500',
+    initialBalance: 1500,
+    remainingBalance: 1500,
+    active: true,
+    description: '৳1,500 GoPlay Club Gift Card',
+  },
+  {
+    id: 'gc-03',
+    code: 'SUSTSPORT1000',
+    initialBalance: 1000,
+    remainingBalance: 1000,
+    active: true,
+    description: '৳1,000 Athlete Reward Gift Card',
   },
 ];
 

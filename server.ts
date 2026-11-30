@@ -8,6 +8,7 @@ import {
   DEFAULT_SETTINGS,
   SEED_COUPONS,
   SEED_EXPENSES,
+  SEED_GIFT_CARDS,
   SEED_ORDERS,
   SEED_PRODUCTS,
   SEED_REQUESTS,
@@ -17,12 +18,18 @@ import {
 import type {
   AuditLog,
   B2BEnquiry,
+  ContactMessage,
   Coupon,
   Expense,
+  GiftCard,
   InventoryTransaction,
   Order,
+  PriceAlertDispatch,
+  PriceAlertSubscription,
   Product,
   ProductRequest,
+  RestockNotificationDispatch,
+  RestockNotificationSubscription,
   Review,
   StoreSettings,
   Supplier,
@@ -35,17 +42,39 @@ import {
   generateTrackingCode,
   normalizeBangladeshPhone,
   validateBangladeshPhone,
+  validateGiftCardForRedemption,
 } from './src/utils/commerce.ts';
+import {
+  processRestockAutomation,
+  upsertRestockSubscription,
+} from './src/utils/restockNotifications.ts';
+import {
+  cancelPriceAlertSubscription,
+  processPriceDropAutomation,
+  upsertPriceAlertSubscription,
+} from './src/utils/priceAlerts.ts';
+import {
+  sanitizeB2BAdminUpdate,
+  sanitizeHttpUrl,
+  validateContactInput,
+} from './src/utils/storefrontEnhancements.ts';
+import { summarizeUserLoyalty } from './src/utils/loyalty.ts';
 
 interface DatabaseState {
   products: Product[];
   orders: Order[];
   requests: ProductRequest[];
   b2bEnquiries: B2BEnquiry[];
+  contactMessages: ContactMessage[];
   suppliers: Supplier[];
   expenses: Expense[];
   coupons: Coupon[];
+  giftCards: GiftCard[];
   reviews: Review[];
+  restockSubscriptions: RestockNotificationSubscription[];
+  restockDispatches: RestockNotificationDispatch[];
+  priceAlertSubscriptions: PriceAlertSubscription[];
+  priceAlertDispatches: PriceAlertDispatch[];
   inventoryTransactions: InventoryTransaction[];
   auditLogs: AuditLog[];
   settings: StoreSettings;
@@ -65,10 +94,16 @@ function createInitialState(): DatabaseState {
     orders: structuredClone(SEED_ORDERS),
     requests: structuredClone(SEED_REQUESTS),
     b2bEnquiries: [],
+    contactMessages: [],
     suppliers: structuredClone(SEED_SUPPLIERS),
     expenses: structuredClone(SEED_EXPENSES),
     coupons: structuredClone(SEED_COUPONS),
+    giftCards: structuredClone(SEED_GIFT_CARDS),
     reviews: structuredClone(SEED_REVIEWS),
+    restockSubscriptions: [],
+    restockDispatches: [],
+    priceAlertSubscriptions: [],
+    priceAlertDispatches: [],
     inventoryTransactions: [],
     auditLogs: [
       {
@@ -119,7 +154,71 @@ function loadDb(): DatabaseState {
   try {
     if (fs.existsSync(DB_FILE)) {
       const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      return JSON.parse(raw) as DatabaseState;
+      const parsed = JSON.parse(raw) as DatabaseState;
+      if (!Array.isArray(parsed.giftCards)) {
+        parsed.giftCards = structuredClone(SEED_GIFT_CARDS);
+      }
+      if (!Array.isArray(parsed.coupons)) {
+        parsed.coupons = structuredClone(SEED_COUPONS);
+      } else {
+        const existingCodes = new Set(parsed.coupons.map((c) => c.code.toUpperCase()));
+        let addedCoupons = false;
+        for (const seedCoupon of SEED_COUPONS) {
+          if (!existingCodes.has(seedCoupon.code.toUpperCase())) {
+            parsed.coupons.push(structuredClone(seedCoupon));
+            addedCoupons = true;
+          }
+        }
+        if (addedCoupons) {
+          saveDb(parsed);
+        }
+      }
+      if (!Array.isArray(parsed.restockSubscriptions)) {
+        parsed.restockSubscriptions = [];
+      }
+      if (!Array.isArray(parsed.restockDispatches)) {
+        parsed.restockDispatches = [];
+      }
+      if (!Array.isArray(parsed.priceAlertSubscriptions)) {
+        parsed.priceAlertSubscriptions = [];
+      }
+      if (!Array.isArray(parsed.priceAlertDispatches)) {
+        parsed.priceAlertDispatches = [];
+      }
+      if (!Array.isArray(parsed.contactMessages)) {
+        parsed.contactMessages = [];
+      }
+      if (Array.isArray(parsed.products)) {
+        const seedById = new Map(SEED_PRODUCTS.map((sp) => [sp.id, sp]));
+        let updatedProducts = false;
+        parsed.products = parsed.products.map((existing) => {
+          const seed = seedById.get(existing.id);
+          if (!seed) return existing;
+          let next = existing;
+          if (seed.sizeGuide && !existing.sizeGuide) {
+            updatedProducts = true;
+            next = { ...next, sizeGuide: structuredClone(seed.sizeGuide) };
+          }
+          if (
+            existing.updatedAt === '2026-11-20T10:00:00Z' &&
+            seed.availabilityStatus === 'Out of Stock' &&
+            existing.availabilityStatus !== 'Out of Stock'
+          ) {
+            updatedProducts = true;
+            next = {
+              ...next,
+              stockQuantity: seed.stockQuantity,
+              availabilityStatus: seed.availabilityStatus,
+              deliveryEstimate: seed.deliveryEstimate,
+            };
+          }
+          return next;
+        });
+        if (updatedProducts) {
+          saveDb(parsed);
+        }
+      }
+      return parsed;
     }
   } catch (err) {
     console.error('Failed to read DB file, falling back to initial seed:', err);
@@ -185,6 +284,56 @@ function getSession(req: Request) {
   return sessions.get(token) ?? null;
 }
 
+function getStreamSession(req: Request) {
+  const fromHeader = getSession(req);
+  if (fromHeader) return fromHeader;
+  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  if (!queryToken) return null;
+  return sessions.get(queryToken) ?? null;
+}
+
+interface OrderStreamClient {
+  userId: string;
+  email: string;
+  res: Response;
+}
+
+const orderStreamClients = new Set<OrderStreamClient>();
+
+function getPublicOrdersForUser(userId: string, email: string) {
+  const normalizedEmail = email.toLowerCase();
+  return db.orders
+    .filter(
+      (o) =>
+        o.customerId === userId ||
+        (o.customerEmail && o.customerEmail.toLowerCase() === normalizedEmail)
+    )
+    .map(sanitizePublicOrder);
+}
+
+function broadcastOrderUpdate(order: Order) {
+  if (orderStreamClients.size === 0) return;
+  const orderEmail = order.customerEmail?.toLowerCase();
+  for (const client of orderStreamClients) {
+    const matchesUser =
+      (order.customerId && order.customerId === client.userId) ||
+      (orderEmail && orderEmail === client.email.toLowerCase());
+    if (!matchesUser) continue;
+    try {
+      const userOrders = getPublicOrdersForUser(client.userId, client.email);
+      const payload = JSON.stringify({
+        orders: userOrders,
+        loyalty: summarizeUserLoyalty(userOrders),
+        updatedOrderNumber: order.orderNumber,
+        syncedAt: new Date().toISOString(),
+      });
+      client.res.write(`event: orders\ndata: ${payload}\n\n`);
+    } catch {
+      orderStreamClients.delete(client);
+    }
+  }
+}
+
 function requireAuth(req: Request, res: Response, next: NextFunction) {
   const session = getSession(req);
   if (!session) {
@@ -233,6 +382,7 @@ async function startServer() {
       products: db.products.map(sanitizePublicProduct),
       settings: db.settings,
       reviews: db.reviews.filter((r) => r.approved),
+      coupons: db.coupons.filter((c) => c.active),
     });
   });
 
@@ -249,6 +399,19 @@ async function startServer() {
         .json({ error: `Minimum order of ৳${coupon.minOrderAmount.toLocaleString()} required for ${coupon.code}` });
     }
     return res.json({ coupon });
+  });
+
+  app.post('/api/gift-cards/validate', (req, res) => {
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    if (!code) {
+      return res.status(400).json({ error: 'Enter a gift card code to redeem.' });
+    }
+    const candidate = db.giftCards.find((g) => g.code.toUpperCase() === code) ?? null;
+    const check = validateGiftCardForRedemption(candidate);
+    if (!check.valid) {
+      return res.status(candidate ? 400 : 404).json({ error: check.error });
+    }
+    return res.json({ giftCard: check.giftCard });
   });
 
   // Authentication (Customer & Admin)
@@ -304,14 +467,70 @@ async function startServer() {
     if (!user) return res.status(404).json({ error: 'User not found' });
     const { passwordHash: _ph, ...safeUser } = user;
 
-    const myOrders = db.orders
-      .filter((o) => o.customerId === user.id || o.customerEmail?.toLowerCase() === user.email.toLowerCase())
-      .map(sanitizePublicOrder);
+    const myOrders = getPublicOrdersForUser(user.id, user.email);
     const myRequests = db.requests
       .filter((r) => r.customerId === user.id || r.email.toLowerCase() === user.email.toLowerCase())
       .map(sanitizePublicRequest);
+    const loyalty = summarizeUserLoyalty(myOrders);
+    const normalizedEmail = user.email.toLowerCase();
+    const priceAlerts = db.priceAlertSubscriptions.filter(
+      (sub) => sub.email.toLowerCase() === normalizedEmail
+    );
+    const priceAlertDispatches = db.priceAlertDispatches.filter(
+      (dsp) => dsp.recipientEmail.toLowerCase() === normalizedEmail
+    );
 
-    return res.json({ user: safeUser, orders: myOrders, requests: myRequests });
+    return res.json({
+      user: safeUser,
+      orders: myOrders,
+      requests: myRequests,
+      loyalty,
+      priceAlerts,
+      priceAlertDispatches,
+    });
+  });
+
+  // Real-time Server-Sent Events stream for authenticated customer order updates
+  app.get('/api/orders/stream', (req, res) => {
+    const session = getStreamSession(req);
+    if (!session) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const client: OrderStreamClient = {
+      userId: session.userId,
+      email: session.email,
+      res,
+    };
+    orderStreamClients.add(client);
+
+    const initialOrders = getPublicOrdersForUser(session.userId, session.email);
+    const initialPayload = JSON.stringify({
+      orders: initialOrders,
+      loyalty: summarizeUserLoyalty(initialOrders),
+      syncedAt: new Date().toISOString(),
+    });
+    res.write(`event: orders\ndata: ${initialPayload}\n\n`);
+
+    const keepalive = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(keepalive);
+        orderStreamClients.delete(client);
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(keepalive);
+      orderStreamClients.delete(client);
+    });
   });
 
   app.post('/api/auth/address', requireAuth, (req, res) => {
@@ -333,7 +552,15 @@ async function startServer() {
 
   // Customer Order Checkout
   app.post('/api/orders', rateLimit(15, 60_000), (req, res) => {
-    const { shippingAddress, items, paymentMethod, paymentReference, couponCode } = req.body || {};
+    const {
+      shippingAddress,
+      items,
+      paymentMethod,
+      paymentReference,
+      couponCode,
+      giftCardCode,
+      loyaltyPointsToRedeem,
+    } = req.body || {};
     if (
       !shippingAddress?.fullName ||
       !validateBangladeshPhone(shippingAddress?.phone || '') ||
@@ -349,6 +576,26 @@ async function startServer() {
     }
 
     const session = getSession(req);
+    const requestedLoyaltyPoints = Number.isFinite(Number(loyaltyPointsToRedeem))
+      ? Math.max(0, Math.floor(Number(loyaltyPointsToRedeem)))
+      : 0;
+
+    let authoritativeAvailablePoints = 0;
+    if (session) {
+      const priorOrders = getPublicOrdersForUser(session.userId, session.email);
+      authoritativeAvailablePoints = summarizeUserLoyalty(priorOrders).availablePoints;
+    }
+    if (requestedLoyaltyPoints > 0) {
+      if (!session) {
+        return res.status(401).json({ error: 'Sign in to your account to redeem loyalty points.' });
+      }
+      if (requestedLoyaltyPoints > authoritativeAvailablePoints) {
+        return res.status(400).json({
+          error: `You only have ${authoritativeAvailablePoints} loyalty points available to redeem.`,
+        });
+      }
+    }
+
     const verifiedItems: Order['items'] = [];
     const cartItemsForCalc = [];
 
@@ -398,6 +645,12 @@ async function startServer() {
       ? db.coupons.find((c) => c.code === String(couponCode).trim().toUpperCase() && c.active) ?? null
       : null;
 
+    const rawGiftCard = giftCardCode
+      ? db.giftCards.find((g) => g.code.toUpperCase() === String(giftCardCode).trim().toUpperCase()) ?? null
+      : null;
+    const giftValidation = rawGiftCard ? validateGiftCardForRedemption(rawGiftCard) : null;
+    const giftCard = giftValidation && giftValidation.valid ? giftValidation.giftCard : null;
+
     const totals = calculateCartTotals(
       cartItemsForCalc,
       shippingAddress.division,
@@ -408,7 +661,12 @@ async function startServer() {
         dhakaSuburb: db.settings.dhakaSuburbShipping,
         nationwide: db.settings.nationwideShipping,
         freeThreshold: db.settings.freeShippingThreshold,
-      }
+      },
+      giftCard,
+      Date.now(),
+      requestedLoyaltyPoints > 0 && session
+        ? { requestedPoints: requestedLoyaltyPoints, availablePoints: authoritativeAvailablePoints }
+        : null
     );
 
     const method = paymentMethod === 'Manual Payment Verification' ? 'Manual Payment Verification' : 'Cash on Delivery';
@@ -456,6 +714,11 @@ async function startServer() {
       subtotal: totals.subtotal,
       discountAmount: totals.discountAmount,
       couponCode: totals.couponApplied ? coupon?.code : undefined,
+      giftCardCode: totals.giftCardApplied ? giftCard?.code : undefined,
+      giftCardDiscountAmount: totals.giftCardApplied ? totals.giftCardDiscountAmount : undefined,
+      loyaltyPointsRedeemed: totals.loyaltyApplied ? totals.loyaltyPointsRedeemed : undefined,
+      loyaltyDiscountAmount: totals.loyaltyApplied ? totals.loyaltyDiscountAmount : undefined,
+      loyaltyPointsEarned: totals.loyaltyPointsToEarn,
       deliveryCharge: totals.deliveryCharge,
       totalAmount: totals.totalAmount,
       paymentMethod: method,
@@ -479,9 +742,30 @@ async function startServer() {
       updatedAt: now,
     };
 
+    if (giftCard && totals.giftCardApplied) {
+      giftCard.remainingBalance = Math.max(0, giftCard.remainingBalance - totals.giftCardDiscountAmount);
+      if (giftCard.remainingBalance === 0) {
+        giftCard.active = false;
+      }
+    }
+
+    if (totals.loyaltyApplied && session) {
+      appendAudit(
+        session.name,
+        'customer',
+        'Redeem Loyalty Points',
+        orderNumber,
+        `Redeemed ${totals.loyaltyPointsRedeemed} pts for ৳${totals.loyaltyDiscountAmount} discount`
+      );
+    }
+
     db.orders.unshift(order);
     saveDb(db);
-    return res.status(201).json({ order: sanitizePublicOrder(order) });
+    broadcastOrderUpdate(order);
+    const updatedLoyalty = session
+      ? summarizeUserLoyalty(getPublicOrdersForUser(session.userId, session.email))
+      : undefined;
+    return res.status(201).json({ order: sanitizePublicOrder(order), loyalty: updatedLoyalty });
   });
 
   // Public Order Tracking (requires Order Number + last 4 digits of phone OR exact phone for privacy, or just orderNumber + optional phone check)
@@ -525,6 +809,12 @@ async function startServer() {
       uploadedImageDataUrl = dataUrl;
     }
 
+    const rawRefUrl = typeof body.referenceUrl === 'string' ? body.referenceUrl.trim() : '';
+    const referenceUrl = rawRefUrl ? sanitizeHttpUrl(rawRefUrl) : undefined;
+    if (rawRefUrl && !referenceUrl) {
+      return res.status(400).json({ error: 'Reference URL must start with http:// or https://.' });
+    }
+
     const session = getSession(req);
     const now = new Date().toISOString();
     const requestNumber = generateTrackingCode('REQ');
@@ -535,7 +825,7 @@ async function startServer() {
       productName: String(body.productName).trim(),
       brand: String(body.brand || 'Not specified').trim(),
       model: String(body.model || 'Not specified').trim(),
-      referenceUrl: body.referenceUrl ? String(body.referenceUrl).trim() : undefined,
+      referenceUrl,
       uploadedImageDataUrl,
       desiredSpecifications: String(body.desiredSpecifications || '').trim(),
       preferredSizeColor: String(body.preferredSizeColor || 'Any').trim(),
@@ -641,20 +931,49 @@ async function startServer() {
     return res.status(201).json({ enquiry });
   });
 
+  // Customer Support Contact Messages
+  app.post('/api/contact', rateLimit(10, 60_000), (req, res) => {
+    const check = validateContactInput(req.body || {});
+    if (!check.valid || !check.cleaned) {
+      return res.status(400).json({ error: check.error || 'Invalid contact message.' });
+    }
+    const ticket: ContactMessage = {
+      id: `msg-${Date.now()}`,
+      ticketNumber: generateTrackingCode('MSG'),
+      name: check.cleaned.name,
+      phone: normalizeBangladeshPhone(check.cleaned.phone),
+      email: check.cleaned.email,
+      subject: check.cleaned.subject,
+      message: check.cleaned.message,
+      status: 'New',
+      createdAt: new Date().toISOString(),
+    };
+    db.contactMessages.unshift(ticket);
+    if (db.contactMessages.length > 300) {
+      db.contactMessages = db.contactMessages.slice(0, 300);
+    }
+    saveDb(db);
+    return res.status(201).json({ ticket });
+  });
+
   // Reviews (genuine user-submitted only; no fake pre-seeded reviews)
-  app.post('/api/reviews', rateLimit(10, 60_000), (req, res) => {
+  app.post('/api/reviews', rateLimit(15, 60_000), (req, res) => {
     const { productId, customerName, rating, comment } = req.body || {};
     const product = db.products.find((p) => p.id === productId);
-    if (!product || !customerName?.trim() || !comment?.trim()) {
-      return res.status(400).json({ error: 'Valid product, name, and review comment are required.' });
+    const trimmedName = String(customerName || '').trim();
+    const trimmedComment = String(comment || '').trim();
+    if (!product || trimmedName.length < 2 || trimmedComment.length < 5) {
+      return res
+        .status(400)
+        .json({ error: 'Valid product, reviewer name (min 2 chars), and comment (min 5 chars) are required.' });
     }
     const review: Review = {
-      id: `rev-${Date.now()}`,
+      id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       productId: product.id,
       productName: product.name,
-      customerName: String(customerName).trim(),
+      customerName: trimmedName,
       rating: Math.min(5, Math.max(1, Math.round(Number(rating || 5)))),
-      comment: String(comment).trim(),
+      comment: trimmedComment,
       verifiedPurchase: false,
       approved: true,
       createdAt: new Date().toISOString(),
@@ -662,6 +981,103 @@ async function startServer() {
     db.reviews.unshift(review);
     saveDb(db);
     return res.status(201).json({ review });
+  });
+
+  // Restock notifications ("Notify Me" for out-of-stock / coming-soon items)
+  app.post('/api/products/:id/notify-me', rateLimit(15, 60_000), (req, res) => {
+    const product = db.products.find((p) => p.id === req.params.id);
+    if (!product) {
+      return res.status(404).json({ error: 'Product not found.' });
+    }
+    const email = typeof req.body?.email === 'string' ? req.body.email : '';
+    const selectedSize = typeof req.body?.selectedSize === 'string' ? req.body.selectedSize.slice(0, 60) : undefined;
+    const selectedColor = typeof req.body?.selectedColor === 'string' ? req.body.selectedColor.slice(0, 60) : undefined;
+
+    const result = upsertRestockSubscription(db.restockSubscriptions, {
+      product,
+      email,
+      selectedSize,
+      selectedColor,
+    });
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error });
+    }
+    if (!result.alreadySubscribed) {
+      db.restockSubscriptions = result.subscriptions;
+      saveDb(db);
+    }
+    return res.status(result.alreadySubscribed ? 200 : 201).json({
+      ok: true,
+      alreadySubscribed: result.alreadySubscribed,
+      subscription: result.subscription,
+      message: result.alreadySubscribed
+        ? `An automated restock alert is already active for ${result.subscription.email}.`
+        : `We'll notify ${result.subscription.email} automatically when ${product.name} is back in stock.`,
+    });
+  });
+
+  // Price Drop Alerts ("Price Alert" target threshold notifications)
+  app.post('/api/products/:id/price-alert', rateLimit(15, 60_000), (req, res) => {
+    const product = db.products.find((p) => p.id === req.params.id);
+    if (!product) {
+      return res.status(404).json({ error: 'Product not found.' });
+    }
+    const email = typeof req.body?.email === 'string' ? req.body.email : '';
+    const targetPrice = req.body?.targetPrice;
+
+    const result = upsertPriceAlertSubscription(db.priceAlertSubscriptions, {
+      product,
+      email,
+      targetPrice,
+    });
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error });
+    }
+
+    if (!result.alreadySubscribed) {
+      db.priceAlertSubscriptions = result.subscriptions;
+      saveDb(db);
+    }
+
+    return res.status(result.alreadySubscribed || result.updatedExisting ? 200 : 201).json({
+      ok: true,
+      alreadySubscribed: result.alreadySubscribed,
+      updatedExisting: result.updatedExisting,
+      subscription: result.subscription,
+      message: result.alreadySubscribed
+        ? `Price alert already active at ৳${result.subscription.targetPrice.toLocaleString()} for ${result.subscription.email}.`
+        : result.updatedExisting
+        ? `Updated your price alert target to ৳${result.subscription.targetPrice.toLocaleString()} for ${result.subscription.email}.`
+        : `Price alert set! We'll email ${result.subscription.email} if ${product.name} drops to ৳${result.subscription.targetPrice.toLocaleString()} or lower.`,
+    });
+  });
+
+  app.delete('/api/products/:id/price-alert', rateLimit(15, 60_000), (req, res) => {
+    const session = getSession(req);
+    const subscriptionId =
+      typeof req.body?.subscriptionId === 'string' ? req.body.subscriptionId.trim() : '';
+    const bodyEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const effectiveEmail = session ? session.email.toLowerCase() : bodyEmail;
+
+    if (!effectiveEmail || (!session && !subscriptionId)) {
+      return res.status(400).json({
+        error: 'Matching alert ID and email are required to remove a price alert.',
+      });
+    }
+
+    const cancelled = cancelPriceAlertSubscription(db.priceAlertSubscriptions, {
+      productId: req.params.id,
+      subscriptionId: subscriptionId || undefined,
+      email: effectiveEmail,
+    });
+
+    if (!cancelled.removed) {
+      return res.status(404).json({ error: 'Matching active price alert not found.' });
+    }
+
+    db.priceAlertSubscriptions = cancelled.subscriptions;
+    saveDb(db);
+    return res.json({ ok: true });
   });
 
   // ==========================================
@@ -673,10 +1089,15 @@ async function startServer() {
       orders: db.orders,
       requests: db.requests,
       b2bEnquiries: db.b2bEnquiries,
+      contactMessages: db.contactMessages,
       suppliers: db.suppliers,
       expenses: db.expenses,
       coupons: db.coupons,
       reviews: db.reviews,
+      restockSubscriptions: db.restockSubscriptions,
+      restockDispatches: db.restockDispatches,
+      priceAlertSubscriptions: db.priceAlertSubscriptions,
+      priceAlertDispatches: db.priceAlertDispatches,
       inventoryTransactions: db.inventoryTransactions,
       auditLogs: db.auditLogs,
       settings: db.settings,
@@ -711,6 +1132,7 @@ async function startServer() {
       images: Array.isArray(p.images) && p.images.length > 0 ? p.images : [categoryMeta?.image || '/src/assets/images/cat_cricket_gear_1795583285401.jpg'],
       sizes: Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes : ['Standard'],
       colors: Array.isArray(p.colors) && p.colors.length > 0 ? p.colors : ['Black'],
+      sizeGuide: p.sizeGuide || undefined,
       purchaseCost,
       landedCost,
       sellingPrice: Number(p.sellingPrice || 0),
@@ -744,11 +1166,49 @@ async function startServer() {
     const updates = req.body || {};
     const nextStock =
       updates.stockQuantity !== undefined ? Math.max(0, Number(updates.stockQuantity)) : prev.stockQuantity;
+    const nextSellingPrice =
+      updates.sellingPrice !== undefined
+        ? Math.round(Number(updates.sellingPrice))
+        : prev.sellingPrice;
+    if (!Number.isFinite(nextSellingPrice) || nextSellingPrice <= 0) {
+      return res.status(400).json({ error: 'Selling price must be a positive number.' });
+    }
+    let nextDiscountPrice = prev.discountPrice;
+    if ('discountPrice' in updates) {
+      if (updates.discountPrice === null || updates.discountPrice === '' || updates.discountPrice === undefined) {
+        nextDiscountPrice = undefined;
+      } else {
+        const parsedDisc = Math.round(Number(updates.discountPrice));
+        if (!Number.isFinite(parsedDisc) || parsedDisc <= 0 || parsedDisc >= nextSellingPrice) {
+          return res.status(400).json({
+            error: 'Discount price must be a positive amount lower than the selling price.',
+          });
+        }
+        nextDiscountPrice = parsedDisc;
+      }
+    } else if (nextDiscountPrice !== undefined && nextDiscountPrice >= nextSellingPrice) {
+      nextDiscountPrice = undefined;
+    }
+
+    const nextAvailabilityStatus =
+      updates.availabilityStatus !== undefined
+        ? updates.availabilityStatus
+        : updates.stockQuantity !== undefined &&
+          (prev.availabilityStatus === 'In Stock' || prev.availabilityStatus === 'Out of Stock')
+        ? nextStock > 0
+          ? 'In Stock'
+          : 'Out of Stock'
+        : prev.availabilityStatus;
+
+    const now = new Date().toISOString();
     const updated: Product = {
       ...prev,
       ...updates,
+      sellingPrice: nextSellingPrice,
+      discountPrice: nextDiscountPrice,
       stockQuantity: nextStock,
-      updatedAt: new Date().toISOString(),
+      availabilityStatus: nextAvailabilityStatus,
+      updatedAt: now,
     };
     db.products[idx] = updated;
     if (nextStock !== prev.stockQuantity) {
@@ -761,12 +1221,48 @@ async function startServer() {
         quantityChange: nextStock - prev.stockQuantity,
         resultingStock: nextStock,
         reference: 'Admin Stock Update',
-        createdAt: new Date().toISOString(),
+        createdAt: now,
       });
     }
+    const automation = processRestockAutomation(db.restockSubscriptions, prev, updated, now);
+    if (automation.dispatches.length > 0) {
+      db.restockSubscriptions = automation.subscriptions;
+      db.restockDispatches.unshift(...automation.dispatches);
+      if (db.restockDispatches.length > 500) {
+        db.restockDispatches = db.restockDispatches.slice(0, 500);
+      }
+      appendAudit(
+        session.name,
+        'admin',
+        'Automated Restock Alert',
+        updated.sku,
+        `Sent automated back-in-stock notifications to ${automation.dispatches.length} subscriber(s)`
+      );
+    }
+
+    const priceAutomation = processPriceDropAutomation(db.priceAlertSubscriptions, prev, updated, now);
+    if (priceAutomation.dispatches.length > 0) {
+      db.priceAlertSubscriptions = priceAutomation.subscriptions;
+      db.priceAlertDispatches.unshift(...priceAutomation.dispatches);
+      if (db.priceAlertDispatches.length > 500) {
+        db.priceAlertDispatches = db.priceAlertDispatches.slice(0, 500);
+      }
+      appendAudit(
+        session.name,
+        'admin',
+        'Automated Price Drop Alert',
+        updated.sku,
+        `Sent price drop email notifications to ${priceAutomation.dispatches.length} subscriber(s)`
+      );
+    }
+
     appendAudit(session.name, 'admin', 'Update Product', updated.sku, `Updated stock/price/status`);
     saveDb(db);
-    return res.json({ product: updated });
+    return res.json({
+      product: updated,
+      automatedNotificationsSent: automation.dispatches.length,
+      priceDropNotificationsSent: priceAutomation.dispatches.length,
+    });
   });
 
   app.delete('/api/admin/products/:id', requireAdmin, (req, res) => {
@@ -820,6 +1316,7 @@ async function startServer() {
 
     appendAudit(session.name, 'admin', 'Update Order', order.orderNumber, `Status: ${order.status}`);
     saveDb(db);
+    broadcastOrderUpdate(order);
     return res.json({ order });
   });
 
@@ -868,10 +1365,25 @@ async function startServer() {
     const session = (req as Request & { session?: { name: string } }).session!;
     const enq = db.b2bEnquiries.find((b) => b.id === req.params.id);
     if (!enq) return res.status(404).json({ error: 'Enquiry not found' });
-    Object.assign(enq, req.body);
+    const safeUpdates = sanitizeB2BAdminUpdate(req.body);
+    Object.assign(enq, safeUpdates);
     appendAudit(session.name, 'admin', 'Update B2B Enquiry', enq.enquiryNumber, `Status: ${enq.status}`);
     saveDb(db);
     return res.json({ enquiry: enq });
+  });
+
+  app.patch('/api/admin/contact/:id', requireAdmin, (req, res) => {
+    const session = (req as Request & { session?: { name: string } }).session!;
+    const msg = db.contactMessages.find((m) => m.id === req.params.id);
+    if (!msg) return res.status(404).json({ error: 'Support message not found' });
+    const status = req.body?.status;
+    if (status !== 'New' && status !== 'Reviewed' && status !== 'Resolved') {
+      return res.status(400).json({ error: 'Invalid support message status.' });
+    }
+    msg.status = status;
+    appendAudit(session.name, 'admin', 'Update Support Message', msg.ticketNumber, `Status: ${msg.status}`);
+    saveDb(db);
+    return res.json({ message: msg });
   });
 
   app.post('/api/admin/suppliers', requireAdmin, (req, res) => {

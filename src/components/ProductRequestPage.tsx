@@ -3,6 +3,7 @@ import { CheckCircle2, ImagePlus, Upload } from 'lucide-react';
 import { api } from '../services/api';
 import type { ProductRequest, UserAccount } from '../types';
 import { formatBDT, validateBangladeshPhone } from '../utils/commerce';
+import { sanitizeHttpUrl } from '../utils/storefrontEnhancements';
 import type { AppPage } from './Header';
 
 interface ProductRequestPageProps {
@@ -62,13 +63,19 @@ export function ProductRequestPage({
       setError('Please enter a valid 11-digit Bangladesh mobile number (e.g. 01711223344).');
       return;
     }
+    const trimmedUrl = referenceUrl.trim();
+    const cleanedReferenceUrl = trimmedUrl ? sanitizeHttpUrl(trimmedUrl) : undefined;
+    if (trimmedUrl && !cleanedReferenceUrl) {
+      setError('Reference URL must start with http:// or https://.');
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await api.createProductRequest({
         productName,
         brand,
         model,
-        referenceUrl,
+        referenceUrl: cleanedReferenceUrl,
         uploadedImageDataUrl,
         desiredSpecifications,
         preferredSizeColor,
@@ -89,33 +96,33 @@ export function ProductRequestPage({
   if (submittedRequest) {
     return (
       <div className="max-w-2xl mx-auto px-4 sm:px-6 py-16">
-        <div className="border border-[#E5E5E5] rounded-xl p-8 bg-white space-y-5">
+        <div className="border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl p-8 bg-white dark:bg-[#151515] space-y-5">
           <div className="w-12 h-12 rounded-full bg-[#B7F500] flex items-center justify-center text-[#111111]">
             <CheckCircle2 className="w-6 h-6" />
           </div>
-          <h1 className="font-display text-2xl font-extrabold text-[#111111]">
+          <h1 className="font-display text-2xl font-extrabold text-[#111111] dark:text-[#F5F5F5]">
             Product Sourcing Request Received
           </h1>
-          <p className="text-sm text-[#525252] leading-relaxed">
+          <p className="text-sm text-[#525252] dark:text-[#A3A3A3] leading-relaxed">
             Your request has been logged privately. Save your Request ID below to track supplier research and review your written BDT quotation.
           </p>
-          <div className="p-4 rounded-lg bg-[#F4F4F4] border border-[#E5E5E5] space-y-1.5 text-sm">
+          <div className="p-4 rounded-lg bg-[#F4F4F4] dark:bg-[#1B1B1B] border border-[#E5E5E5] dark:border-[#2A2A2A] space-y-1.5 text-sm">
             <div className="flex justify-between">
-              <span className="text-[#525252]">Request ID</span>
-              <span className="font-mono-num font-bold text-[#111111]">{submittedRequest.requestNumber}</span>
+              <span className="text-[#525252] dark:text-[#A3A3A3]">Request ID</span>
+              <span className="font-mono-num font-bold text-[#111111] dark:text-[#F5F5F5]">{submittedRequest.requestNumber}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#525252]">Product</span>
-              <span className="font-semibold text-[#111111]">{submittedRequest.productName}</span>
+              <span className="text-[#525252] dark:text-[#A3A3A3]">Product</span>
+              <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">{submittedRequest.productName}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#525252]">Current Status</span>
-              <span className="font-semibold text-[#111111]">{submittedRequest.status}</span>
+              <span className="text-[#525252] dark:text-[#A3A3A3]">Current Status</span>
+              <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">{submittedRequest.status}</span>
             </div>
             {submittedRequest.budgetBdt > 0 && (
               <div className="flex justify-between">
-                <span className="text-[#525252]">Target Budget</span>
-                <span className="font-mono-num text-[#111111]">{formatBDT(submittedRequest.budgetBdt)}</span>
+                <span className="text-[#525252] dark:text-[#A3A3A3]">Target Budget</span>
+                <span className="font-mono-num text-[#111111] dark:text-[#F5F5F5]">{formatBDT(submittedRequest.budgetBdt)}</span>
               </div>
             )}
           </div>
@@ -138,7 +145,7 @@ export function ProductRequestPage({
                 setDesiredSpecifications('');
                 setUploadedImageDataUrl(undefined);
               }}
-              className="px-5 py-2.5 rounded-md border border-[#D4D4D4] text-sm font-semibold text-[#111111]"
+              className="px-5 py-2.5 rounded-md border border-[#D4D4D4] dark:border-[#3A3A3A] text-sm font-semibold text-[#111111] dark:text-[#F5F5F5] hover:bg-[#F4F4F4] dark:hover:bg-[#222222]"
             >
               Submit Another Request
             </button>
@@ -148,41 +155,44 @@ export function ProductRequestPage({
     );
   }
 
+  const inputClass =
+    'w-full border border-[#D4D4D4] dark:border-[#3A3A3A] rounded-md px-3.5 py-2.5 text-sm bg-white dark:bg-[#1C1C1C] text-[#111111] dark:text-[#F5F5F5] placeholder:text-[#737373] dark:placeholder:text-[#8A8A8A] focus:outline-none focus:border-[#111111] dark:focus:border-[#B7F500]';
+
   return (
     <div className="max-w-[1320px] mx-auto px-4 sm:px-6 py-12">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
         {/* Left: Process Overview */}
         <div className="lg:col-span-4 space-y-6">
           <div>
-            <p className="text-xs font-semibold text-[#525252] mb-2">
+            <p className="text-xs font-semibold text-[#525252] dark:text-[#A3A3A3] mb-2">
               GoPlay Special Product Sourcing
             </p>
-            <h1 className="font-display text-3xl font-extrabold text-[#111111] tracking-tight [text-wrap:balance]">
+            <h1 className="font-display text-3xl font-extrabold text-[#111111] dark:text-[#F5F5F5] tracking-tight [text-wrap:balance]">
               Can&apos;t Find Your Gear Locally?
             </h1>
-            <p className="mt-3 text-sm text-[#525252] leading-relaxed">
+            <p className="mt-3 text-sm text-[#525252] dark:text-[#A3A3A3] leading-relaxed">
               Submit the exact sports equipment, sizing, or model you need. We verify supplier authenticity and send a transparent written BDT quotation before any order is confirmed.
             </p>
           </div>
 
-          <div className="border border-[#E5E5E5] rounded-lg p-5 bg-[#FAFAFA] space-y-4">
-            <h2 className="font-display text-sm font-bold text-[#111111]">
+          <div className="border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-lg p-5 bg-[#FAFAFA] dark:bg-[#151515] space-y-4">
+            <h2 className="font-display text-sm font-bold text-[#111111] dark:text-[#F5F5F5]">
               6-Step Sourcing Workflow
             </h2>
-            <ol className="space-y-3 text-xs text-[#292929]">
-              <li><strong>01. Submit Details:</strong> Share brand, model, image or URL, and target BDT budget.</li>
-              <li><strong>02. Authenticity Check:</strong> GoPlay verifies supplier documentation, availability, and delivery window.</li>
-              <li><strong>03. Written Quotation:</strong> Item cost, shipping, taxes/duties, and service fee shown separately.</li>
-              <li><strong>04. Customer Approval:</strong> Order confirms only after you review and approve the quotation.</li>
-              <li><strong>05. Procurement Updates:</strong> Track supplier processing and transit milestones privately.</li>
-              <li><strong>06. Quality Inspection:</strong> Visual/spec verification upon arrival before local courier handover.</li>
+            <ol className="space-y-3 text-xs text-[#292929] dark:text-[#D4D4D4]">
+              <li><strong className="text-[#111111] dark:text-[#F5F5F5]">01. Submit Details:</strong> Share brand, model, image or URL, and target BDT budget.</li>
+              <li><strong className="text-[#111111] dark:text-[#F5F5F5]">02. Authenticity Check:</strong> GoPlay verifies supplier documentation, availability, and delivery window.</li>
+              <li><strong className="text-[#111111] dark:text-[#F5F5F5]">03. Written Quotation:</strong> Item cost, shipping, taxes/duties, and service fee shown separately.</li>
+              <li><strong className="text-[#111111] dark:text-[#F5F5F5]">04. Customer Approval:</strong> Order confirms only after you review and approve the quotation.</li>
+              <li><strong className="text-[#111111] dark:text-[#F5F5F5]">05. Procurement Updates:</strong> Track supplier processing and transit milestones privately.</li>
+              <li><strong className="text-[#111111] dark:text-[#F5F5F5]">06. Quality Inspection:</strong> Visual/spec verification upon arrival before local courier handover.</li>
             </ol>
           </div>
 
           <button
             type="button"
             onClick={() => onNavigate('track')}
-            className="text-xs font-semibold text-[#111111] underline underline-offset-4 hover:text-[#525252]"
+            className="text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] underline underline-offset-4 hover:text-[#525252] dark:hover:text-[#B7F500]"
           >
             Already have a Request ID (REQ-GPL-...)? Track it here →
           </button>
@@ -192,21 +202,24 @@ export function ProductRequestPage({
         <div className="lg:col-span-8">
           <form
             onSubmit={handleSubmit}
-            className="border border-[#E5E5E5] rounded-xl p-6 sm:p-8 bg-white space-y-6"
+            className="border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl p-6 sm:p-8 bg-white dark:bg-[#151515] space-y-6"
           >
-            <h2 className="font-display text-xl font-bold text-[#111111]">
+            <h2 className="font-display text-xl font-bold text-[#111111] dark:text-[#F5F5F5]">
               Product Sourcing Request Form
             </h2>
 
             {error && (
-              <div role="alert" className="p-3.5 rounded-md bg-[#FEF2F2] border border-[#FECACA] text-sm text-[#991B1B]">
+              <div
+                role="alert"
+                className="p-3.5 rounded-md bg-[#FEF2F2] dark:bg-[#281010] border border-[#FECACA] dark:border-[#7F1D1D] text-sm text-[#991B1B] dark:text-[#FCA5A5]"
+              >
                 {error}
               </div>
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="sm:col-span-2">
-                <label htmlFor="req-product-name" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-product-name" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Product Name *
                 </label>
                 <input
@@ -216,12 +229,12 @@ export function ProductRequestPage({
                   value={productName}
                   onChange={(e) => setProductName(e.target.value)}
                   placeholder="e.g. Yonex Astrox 88D Pro Badminton Racket or Nike Mercurial Vapor 16"
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
+                  className={inputClass}
                 />
               </div>
 
               <div>
-                <label htmlFor="req-brand" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-brand" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Brand
                 </label>
                 <input
@@ -230,12 +243,12 @@ export function ProductRequestPage({
                   value={brand}
                   onChange={(e) => setBrand(e.target.value)}
                   placeholder="e.g. Yonex, SG, Kookaburra, Nike"
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
+                  className={inputClass}
                 />
               </div>
 
               <div>
-                <label htmlFor="req-model" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-model" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Model / Variant
                 </label>
                 <input
@@ -244,12 +257,12 @@ export function ProductRequestPage({
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
                   placeholder="e.g. 2026 Pro Edition"
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
+                  className={inputClass}
                 />
               </div>
 
               <div>
-                <label htmlFor="req-size-color" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-size-color" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Preferred Size / Colour
                 </label>
                 <input
@@ -258,12 +271,12 @@ export function ProductRequestPage({
                   value={preferredSizeColor}
                   onChange={(e) => setPreferredSizeColor(e.target.value)}
                   placeholder="e.g. EU 42 / Black & Lime, or 4U G5"
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
+                  className={inputClass}
                 />
               </div>
 
               <div>
-                <label htmlFor="req-budget" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-budget" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Estimated Budget (BDT ৳)
                 </label>
                 <input
@@ -273,12 +286,12 @@ export function ProductRequestPage({
                   value={budgetBdt}
                   onChange={(e) => setBudgetBdt(e.target.value)}
                   placeholder="e.g. 12500"
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm font-mono-num focus:outline-none focus:border-[#111111]"
+                  className={`${inputClass} font-mono-num`}
                 />
               </div>
 
               <div className="sm:col-span-2">
-                <label htmlFor="req-url" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-url" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Reference Product URL (Optional)
                 </label>
                 <input
@@ -287,12 +300,12 @@ export function ProductRequestPage({
                   value={referenceUrl}
                   onChange={(e) => setReferenceUrl(e.target.value)}
                   placeholder="https://..."
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
+                  className={inputClass}
                 />
               </div>
 
               <div className="sm:col-span-2">
-                <label htmlFor="req-specs" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-specs" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Desired Specifications
                 </label>
                 <textarea
@@ -301,16 +314,16 @@ export function ProductRequestPage({
                   value={desiredSpecifications}
                   onChange={(e) => setDesiredSpecifications(e.target.value)}
                   placeholder="Specify willow grade, weight range, string tension, soleplate type (FG/AG/TF), etc."
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
+                  className={inputClass}
                 />
               </div>
 
               <div className="sm:col-span-2">
-                <label htmlFor="req-image" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-image" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Product Reference Image (Optional · PNG/JPG/WebP under 1.8MB)
                 </label>
                 <div className="flex flex-wrap items-center gap-4">
-                  <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md border border-[#D4D4D4] bg-[#FAFAFA] hover:bg-[#F4F4F4] text-xs font-semibold text-[#111111] cursor-pointer">
+                  <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md border border-[#D4D4D4] dark:border-[#3A3A3A] bg-[#FAFAFA] dark:bg-[#1E1E1E] hover:bg-[#F4F4F4] dark:hover:bg-[#282828] text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] cursor-pointer">
                     <Upload className="w-4 h-4" />
                     <span>Upload Reference Photo</span>
                     <input
@@ -326,29 +339,29 @@ export function ProductRequestPage({
                       <img
                         src={uploadedImageDataUrl}
                         alt="Uploaded product reference"
-                        className="w-16 h-16 object-cover rounded border border-[#E5E5E5]"
+                        className="w-16 h-16 object-cover rounded border border-[#E5E5E5] dark:border-[#2A2A2A]"
                       />
                       <button
                         type="button"
                         onClick={() => setUploadedImageDataUrl(undefined)}
-                        className="text-xs text-[#991B1B] underline"
+                        className="text-xs text-[#991B1B] dark:text-[#FCA5A5] underline"
                       >
                         Remove
                       </button>
                     </div>
                   ) : (
-                    <span className="text-xs text-[#737373] inline-flex items-center gap-1">
+                    <span className="text-xs text-[#737373] dark:text-[#8E8E8E] inline-flex items-center gap-1">
                       <ImagePlus className="w-3.5 h-3.5" /> No image selected
                     </span>
                   )}
                 </div>
-                {imageError && <p className="text-xs text-[#991B1B] mt-1">{imageError}</p>}
+                {imageError && <p className="text-xs text-[#991B1B] dark:text-[#FCA5A5] mt-1">{imageError}</p>}
               </div>
             </div>
 
-            <div className="pt-4 border-t border-[#E5E5E5] grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="pt-4 border-t border-[#E5E5E5] dark:border-[#2A2A2A] grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
-                <label htmlFor="req-cust-name" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-cust-name" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Your Full Name *
                 </label>
                 <input
@@ -358,12 +371,12 @@ export function ProductRequestPage({
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
                   placeholder="Full name"
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm"
+                  className={inputClass}
                 />
               </div>
 
               <div>
-                <label htmlFor="req-phone" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-phone" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Bangladesh Phone *
                 </label>
                 <input
@@ -373,12 +386,12 @@ export function ProductRequestPage({
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="017XXXXXXXX"
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm font-mono-num"
+                  className={`${inputClass} font-mono-num`}
                 />
               </div>
 
               <div>
-                <label htmlFor="req-email" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-email" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Email Address *
                 </label>
                 <input
@@ -388,12 +401,12 @@ export function ProductRequestPage({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm"
+                  className={inputClass}
                 />
               </div>
 
               <div className="sm:col-span-3">
-                <label htmlFor="req-notes" className="block text-xs font-semibold text-[#111111] mb-1.5">
+                <label htmlFor="req-notes" className="block text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] mb-1.5">
                   Additional Notes
                 </label>
                 <input
@@ -402,13 +415,13 @@ export function ProductRequestPage({
                   value={additionalNotes}
                   onChange={(e) => setAdditionalNotes(e.target.value)}
                   placeholder="Preferred delivery city, deadline, or tournament date (optional)"
-                  className="w-full border border-[#D4D4D4] rounded-md px-3.5 py-2.5 text-sm"
+                  className={inputClass}
                 />
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-              <p className="text-xs text-[#525252]">
+              <p className="text-xs text-[#525252] dark:text-[#A3A3A3]">
                 Requests are private and never shared publicly with other customers.
               </p>
               <button

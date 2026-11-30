@@ -1,7 +1,9 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
+    color-scheme: light;
     --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
@@ -10,12 +12,46 @@
     --color-lime: #B7F500;
     --color-surface: #F4F4F4;
     --color-charcoal: #292929;
+
+    --gp-bg-canvas: #FFFFFF;
+    --gp-bg-surface: #F4F4F4;
+    --gp-bg-subtle: #FAFAFA;
+    --gp-bg-elevated: #FFFFFF;
+    --gp-bg-invert: #111111;
+    --gp-text-primary: #111111;
+    --gp-text-secondary: #292929;
+    --gp-text-muted: #525252;
+    --gp-text-faint: #737373;
+    --gp-border-subtle: #E5E5E5;
+    --gp-border-strong: #D4D4D4;
+    --gp-accent: #B7F500;
+    --gp-accent-hover: #A6DF00;
+    --gp-accent-ink: #111111;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --color-ink: #F5F5F5;
+    --color-paper: #0E0E0E;
+    --color-surface: #171717;
+
+    --gp-bg-canvas: #0E0E0E;
+    --gp-bg-surface: #171717;
+    --gp-bg-subtle: #1C1C1C;
+    --gp-bg-elevated: #151515;
+    --gp-bg-invert: #F5F5F5;
+    --gp-text-primary: #F5F5F5;
+    --gp-text-secondary: #D4D4D4;
+    --gp-text-muted: #A3A3A3;
+    --gp-text-faint: #8A8A8A;
+    --gp-border-subtle: #2A2A2A;
+    --gp-border-strong: #3A3A3A;
   }
 
   body {
     font-family: var(--font-sans);
-    color: var(--color-ink);
-    background-color: var(--color-paper);
+    color: var(--gp-text-primary);
+    background-color: var(--gp-bg-canvas);
   }
 
   h1, h2, h3, .font-display {
